@@ -1,40 +1,41 @@
-# Combine context/location lookup files. Only keep the contexts/locations present across all 5 files.
+# Combine context/location lookup files across the 5 mandate-shift weeks (two weeks pre through
+# two weeks post). Only keep the contexts/locations present across all 5 files.
+#
+# Workflow:
+#   1. Run define_location_groups.R once per shift week (restrict_to_intersect = FALSE).
+#   2. Run this script. It writes:
+#        - locs_by_context_inv2_intersect_v3.csv  : intersect locations (shared by all shift weeks)
+#        - context_defs_inv2_intersect_v3.csv     : intersect context definitions (no model columns)
+#   3. Run define_location_groups.R once per shift week again (restrict_to_intersect = TRUE). This
+#      re-evaluates the covariate inclusion criteria on the intersect counties and writes one
+#      context_lookup_inv2_intersect[_SHIFT]_v3.csv per shift week. Candidate models may therefore
+#      differ across shift weeks, while the locations and context ids are the same.
+
+library(data.table)
 
 # Root directory
 root <- '/ihme/homes/ems2285/repos/simulate-pipeline/config_files/'
 
-# load list of locations by context
-locs <-       fread(paste0(root,'locs_by_context_inv2_v3.csv'))
-locs_pre2 <-  fread(paste0(root,'locs_by_context_inv2_TWO_WEEKS_PRE_v3.csv'))
-locs_pre1 <-  fread(paste0(root,'locs_by_context_inv2_ONE_WEEK_PRE_v3.csv'))
-locs_post1 <- fread(paste0(root,'locs_by_context_inv2_ONE_WEEK_POST_v3.csv'))
-locs_post2 <- fread(paste0(root,'locs_by_context_inv2_TWO_WEEKS_POST_v3.csv'))
+# File tag for each shift week ('' = unshifted)
+shifts <- c(base  = '',
+            pre2  = '_TWO_WEEKS_PRE',
+            pre1  = '_ONE_WEEK_PRE',
+            post1 = '_ONE_WEEK_POST',
+            post2 = '_TWO_WEEKS_POST')
+key_cols <- c('mandate_type', 'mandate_num', 'state_abbrev')
 
-# load mapping of context id to definition
-dt <-       fread(paste0(root,'context_lookup_inv2_v3.csv'))[, .(context_id, mandate_type, mandate_num, state_abbrev)]
-dt_pre2 <-  fread(paste0(root,'context_lookup_inv2_TWO_WEEKS_PRE_v3.csv'))[, .(context_id, mandate_type, mandate_num, state_abbrev)]
-dt_pre1 <-  fread(paste0(root,'context_lookup_inv2_ONE_WEEK_PRE_v3.csv'))[, .(context_id, mandate_type, mandate_num, state_abbrev)]
-dt_post1 <- fread(paste0(root,'context_lookup_inv2_ONE_WEEK_POST_v3.csv'))[, .(context_id, mandate_type, mandate_num, state_abbrev)]
-dt_post2 <- fread(paste0(root,'context_lookup_inv2_TWO_WEEKS_POST_v3.csv'))[, .(context_id, mandate_type, mandate_num, state_abbrev)]
-
-# add context definitions to loc lookup files
-locs <-       merge(locs,       dt,       by='context_id')
-locs_pre2 <-  merge(locs_pre2,  dt_pre2,  by='context_id')
-locs_pre1 <-  merge(locs_pre1,  dt_pre1,  by='context_id')
-locs_post1 <- merge(locs_post1, dt_post1, by='context_id')
-locs_post2 <- merge(locs_post2, dt_post2, by='context_id')
-
-# rename ids to differentiate
-setnames(locs_pre2,  'context_id', 'context_id_pre2')
-setnames(locs_pre1,  'context_id', 'context_id_pre1')
-setnames(locs_post1, 'context_id', 'context_id_post1')
-setnames(locs_post2, 'context_id', 'context_id_post2')
+# Load location lists by context and add the context definitions
+locs_list <- lapply(names(shifts), function(s) {
+  locs <- fread(paste0(root, 'locs_by_context_inv2', shifts[s], '_v3.csv'))
+  defs <- fread(paste0(root, 'context_lookup_inv2', shifts[s], '_v3.csv'))[, .(context_id, mandate_type, mandate_num, state_abbrev)]
+  locs <- merge(locs, defs, by = 'context_id')
+  # rename ids to differentiate (keep the unshifted id as 'context_id')
+  if (s != 'base') setnames(locs, 'context_id', paste0('context_id_', s))
+  locs
+})
 
 # combine, keeping only contexts & locations found in all 5 files
-locs_intersect <- merge(locs, locs_pre2, by=c('mandate_type', 'mandate_num', 'state_abbrev', 'location_id'))
-locs_intersect <- merge(locs_intersect, locs_pre1, by=c('mandate_type', 'mandate_num', 'state_abbrev', 'location_id'))
-locs_intersect <- merge(locs_intersect, locs_post1, by=c('mandate_type', 'mandate_num', 'state_abbrev', 'location_id'))
-locs_intersect <- merge(locs_intersect, locs_post2, by=c('mandate_type', 'mandate_num', 'state_abbrev', 'location_id'))
+locs_intersect <- Reduce(function(a, b) merge(a, b, by = c(key_cols, 'location_id')), locs_list)
 
 # remove any contexts with just one county
 contexts_to_drop <- locs_intersect[, .N, by=context_id][N==1]$context_id
@@ -46,42 +47,22 @@ context_lookup_new <- context_lookup_new[order(old_context_id)]
 context_lookup_new[, context_id := .I]
 context_lookup_new <- context_lookup_new[, .(context_id, mandate_type, mandate_num, state_abbrev)]
 
-# create new loc lookup file
+# create new loc lookup file (shared by all shift weeks)
 loc_lookup_new <- merge(context_lookup_new, locs_intersect[, .(mandate_type, mandate_num, state_abbrev, location_id)],
-                        by=c('mandate_type', 'mandate_num', 'state_abbrev'))
+                        by=key_cols)
 loc_lookup_new <- loc_lookup_new[order(context_id)][, .(context_id, location_id)]
 fwrite(loc_lookup_new, paste0(root, 'locs_by_context_inv2_intersect_v3.csv'))
 
-# Finalize the context lookup
+# Finalize the context definitions. Candidate models are resolved per shift week by
+# define_location_groups.R (restrict_to_intersect = TRUE).
 context_lookup_new[, `:=` (country='USA',
                            ADMN=2,
                            outcome=ifelse(mandate_type=='restaurant', 'visits to restaurants', 'visits to bars'))]
 context_lookup_new <- merge(context_lookup_new,
                             loc_lookup_new[, .N, by=context_id],
                             by='context_id')
+context_lookup_new <- context_lookup_new[order(context_id),
+                                         .(context_id, country, ADMN, mandate_type, mandate_num,
+                                           outcome, state_abbrev, N)]
 
-# resolve models
-key_cols <- c("mandate_type", "mandate_num", "state_abbrev")
-model_cols <- paste0("model_", 1:11)
-dt <-       fread(paste0(root,'context_lookup_inv2_v3.csv'))[, .SD, .SDcols = c(key_cols, model_cols)]
-dt_pre2 <-  fread(paste0(root,'context_lookup_inv2_TWO_WEEKS_PRE_v3.csv'))[, .SD, .SDcols = c(key_cols, model_cols)]
-dt_pre1 <-  fread(paste0(root,'context_lookup_inv2_ONE_WEEK_PRE_v3.csv'))[, .SD, .SDcols = c(key_cols, model_cols)]
-dt_post1 <- fread(paste0(root,'context_lookup_inv2_ONE_WEEK_POST_v3.csv'))[, .SD, .SDcols = c(key_cols, model_cols)]
-dt_post2 <- fread(paste0(root,'context_lookup_inv2_TWO_WEEKS_POST_v3.csv'))[, .SD, .SDcols = c(key_cols, model_cols)]
-
-tables_list <- list(dt, dt_pre2, dt_pre1, dt_post1, dt_post2)
-stacked <- rbindlist(tables_list)
-stacked[, n_tables := .N, by = key_cols]
-stacked <- stacked[n_tables == length(tables_list)] #only keep contexts that appear in all 5 tables
-stacked[, n_tables := NULL]
-
-result <- stacked[, lapply(.SD, min), by = key_cols, .SDcols = model_cols]
-
-# add model vars to the context definition file
-context_lookup_new <- merge(context_lookup_new, result, by=key_cols, all.x=T, sort=F)
-
-# organize columns to match original file
-col_names <- names(fread(paste0(root,'context_lookup_inv2_v3.csv')))
-context_lookup_new <- context_lookup_new[, .SD, .SDcols = col_names]
-
-fwrite(context_lookup_new, paste0(root, 'context_lookup_inv2_intersect_v3.csv'))
+fwrite(context_lookup_new, paste0(root, 'context_defs_inv2_intersect_v3.csv'))

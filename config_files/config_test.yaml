@@ -1,5 +1,6 @@
 ---
-lookup_suffix: inv2_intersect_v3
+lookup_suffix: inv2_intersect_TWO_WEEKS_POST_v3 #must match onset_shift_wks for intersect lookups
+loc_lookup_suffix: inv2_intersect_v3 #locations shared by all shift weeks
 perform_meas: WIS
 w: 1  #number of weeks ahead to forecast
 d: 1000 #number of draws

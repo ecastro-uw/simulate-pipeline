@@ -31,6 +31,22 @@ country   <- 'USA'      # USA or Brazil
 loc_units <- 'counties' # states or counties
 data_source <- 'safegraph'
 
+# --- Intersect (second-pass) mode ---
+# FALSE: define location groups for this shift week from scratch (first pass).
+# TRUE:  restrict to the counties/context ids shared across all shift weeks (written by
+#        combine_location_groups.R) and re-evaluate the covariate inclusion criteria on those
+#        counties for this shift week. Writes context_lookup_inv2_intersect[_SHIFT]_v3.csv only.
+restrict_to_intersect <- FALSE
+intersect_suffix      <- 'inv2_intersect_v3'   # suffix of the files written by combine_location_groups.R
+
+shift_tags <- c('-2' = '_TWO_WEEKS_PRE', '-1' = '_ONE_WEEK_PRE', '0' = '',
+                '1'  = '_ONE_WEEK_POST', '2'  = '_TWO_WEEKS_POST')
+if (restrict_to_intersect) {
+  shift_tag <- shift_tags[as.character(mandate_shift_wks)]
+  if (is.na(shift_tag)) stop('No file tag defined for mandate_shift_wks = ', mandate_shift_wks)
+  suffix <- paste0('inv2_intersect', shift_tag, '_v3')
+}
+
 # --- Paths ---
 input_root <- paste0('/ihme/scratch/users/ems2285/thesis/aim_3/processed_data/', country, '_', loc_units, '/')
 out_dir    <- '/ihme/homes/ems2285/repos/simulate-pipeline/config_files/'
@@ -286,19 +302,40 @@ for (event_name in event_list) {
   }
 }
 
+# Intersect mode: keep only the counties shared across all shift weeks, using the intersect context ids
+if (restrict_to_intersect) {
+  intersect_defs <- fread(paste0(out_dir, 'context_defs_', intersect_suffix, '.csv'))
+  intersect_locs <- fread(paste0(out_dir, 'locs_by_context_', intersect_suffix, '.csv'))
+  intersect_locs <- merge(intersect_locs,
+                          intersect_defs[, .(context_id, event = paste(mandate_num, mandate_type, sep = '_'))],
+                          by = 'context_id')
+
+  # Every intersect county should have passed this shift week's QC (by construction)
+  missing_pairs <- intersect_locs[!all_contexts, on = c('event', 'location_id')]
+  if (nrow(missing_pairs) > 0) {
+    stop(nrow(missing_pairs), ' intersect location-event pair(s) did not pass QC for mandate_shift_wks = ',
+         mandate_shift_wks, '. Re-run the first pass and combine_location_groups.R.')
+  }
+
+  all_contexts <- merge(all_contexts, intersect_locs[, .(event, location_id, context_id)],
+                        by = c('event', 'location_id'))
+}
+
 
 # Ensure proper sorting before assigning context ids
 all_contexts[, event      := factor(event,      levels = c('first_restaurant', 'first_bar', 'second_restaurant', 'second_bar'))]
 if(inv_num==1){
   all_contexts <- all_contexts[order(event, pop_cat, pol_cat)]
-  all_contexts[, context_id := .GRP, by = c('event', 'pop_cat', 'pol_cat')]
+  if (!restrict_to_intersect) all_contexts[, context_id := .GRP, by = c('event', 'pop_cat', 'pol_cat')]
   context_dims <- c('pop_cat', 'pol_cat')
 }
 if(inv_num==2){
   all_contexts <- all_contexts[order(event, state)]
-  all_contexts[, context_id := .GRP, by = c('event', 'state_abbrev')]
+  if (!restrict_to_intersect) all_contexts[, context_id := .GRP, by = c('event', 'state_abbrev')]
   context_dims <- c('state_abbrev')
 }
+# In intersect mode, the context ids come from combine_location_groups.R
+if (restrict_to_intersect) setorder(all_contexts, context_id)
 
 # Build context definitions (one row per context)
 context_guide <- all_contexts[, .N, by = c('context_id', 'event', context_dims)]
@@ -401,8 +438,8 @@ check_cases_deaths <- function(context) {
 epi_covars     <- rbindlist(lapply(unique(context_guide$context_id), check_cases_deaths))
 context_lookup <- merge(mandate_covars, epi_covars, by = 'context_id')
 
-# Write drop log
-if (length(drop_log) > 0) {
+# Write drop log (first pass only; in intersect mode it would overwrite the shift week's own log)
+if (length(drop_log) > 0 && !restrict_to_intersect) {
   drop_log_dt <- rbindlist(drop_log)
   fwrite(drop_log_dt, paste0(out_dir, 'dropped_locations_', suffix, '.csv'))
   message(sprintf('%d location-event pair(s) dropped during QC. See dropped_locations_%s.csv.', nrow(drop_log_dt), suffix))
@@ -435,11 +472,28 @@ context_lookup[, `:=`(
 cols_to_keep <- c('context_id', 'country', 'ADMN', 'mandate_type', 'mandate_num',
                   'outcome', context_dims, 'N', paste0('model_', 1:11))
 context_lookup <- context_lookup[, .SD, .SDcols = cols_to_keep]
+setorder(context_lookup, context_id)
+
+if (restrict_to_intersect) {
+  # Context definitions must match the intersect definitions exactly
+  def_cols <- c('context_id', 'mandate_type', 'mandate_num', context_dims, 'N')
+  check <- merge(context_lookup[, ..def_cols], intersect_defs[, ..def_cols],
+                 by = 'context_id', all = TRUE, suffixes = c('', '_defs'))
+  for (col in setdiff(def_cols, 'context_id')) {
+    if (!isTRUE(all.equal(check[[col]], check[[paste0(col, '_defs')]], check.attributes = FALSE))) {
+      stop('Column "', col, '" does not match context_defs_', intersect_suffix, '.csv')
+    }
+  }
+}
+
 fwrite(context_lookup, paste0(out_dir, 'context_lookup_', suffix, '.csv'))
 
-# (b) locs by context
-loc_map <- all_contexts[, .(context_id, location_id)]
-fwrite(loc_map, paste0(out_dir, 'locs_by_context_', suffix, '.csv'))
+# (b) locs by context (first pass only; in intersect mode all shift weeks share
+#     locs_by_context_{intersect_suffix}.csv)
+if (!restrict_to_intersect) {
+  loc_map <- all_contexts[, .(context_id, location_id)]
+  fwrite(loc_map, paste0(out_dir, 'locs_by_context_', suffix, '.csv'))
+}
 
 
 ### Optional: Subset for testing/development purposes, as desired ####
