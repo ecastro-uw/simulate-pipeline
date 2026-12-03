@@ -1,13 +1,18 @@
 # Compare context-level characteristics across results groups
 #
-# (1) For each test, convert the result to a binary 1/0 and combine the
-#     sensitivity weeks (-2, -1, 0, 1, 2) into one wide table
-# (2) Categorize every context into one of four groups:
-#       A: only t0 = 1, all other weeks = 0
-#       B: all weeks = 0 and the data were flat (the test could have detected a 20% decrease)
-#       C: all weeks = 0 and the data were noisy (the test could not have detected a 20% decrease)
-#       D: other
-# (3) Test whether the four groups differ with respect to:
+# (1) For each test, code the result as -1 (significant decrease, "G" = green),
+#     1 (significant increase, "R" = red) or 0 (no significant change) and combine
+#     the sensitivity weeks (-2, -1, 0, 1, 2) into one wide table. Test 1 (binomial
+#     p-value) only detects decreases, so it is coded -1/0.
+# (2) Flag each context's membership in four result groups. Shorthand: G = -1,
+#     R = 1, N = not green (0 or 1), * = any value. Weeks are ordered -2, -1, 0, 1, 2.
+#       A (NNGNN): t0 = -1 and every other week != -1
+#       B (**GNN): t0 = -1 and t+1, t+2 != -1 (t-2, t-1 ignored)
+#       C (**R**): t0 = 1 (other weeks ignored)
+#       D (NNNNN): no week = -1
+#     The groups overlap (every A context is also in B, and a C context with no -1
+#     is also in D), so each group is compared with all other contexts.
+# (3) Test whether contexts in each group differ from the rest with respect to:
 #       (a) political leaning      - % voted Republican (2020 presidential)
 #       (b) political heterogeneity - SD of county-level % Republican
 #       (c) baseline visit volume   - median restaurant/bar visits per 10K pop during 2019
@@ -65,7 +70,7 @@ if (n_check[is.na(n_locs) | n_locs != N, .N] > 0) {
 }
 
 
-### 1. CONVERT RESULTS TO BINARY AND COMBINE WEEKS
+### 1. CODE RESULTS (-1/0/1) AND COMBINE WEEKS
 
 # define a function for processing one week (both tests)
 combine_results <- function(row){
@@ -76,12 +81,15 @@ combine_results <- function(row){
 
   # load results from test 1
   p_val <- fread(paste0(input_path,'/effect_size_summary.csv'))[, .SD, .SDcols = c(list_of_cols, 'binom_p')]
-  p_val[, (week) := ifelse(binom_p < 0.05, 1, 0)]
+  # (one-sided test for a decrease, so only -1 or 0)
+  p_val[, (week) := ifelse(binom_p < 0.05, -1, 0)]
   p_val$binom_p <- NULL
 
   # load results from test 2 (inverse-variance meta-analysis, summarize_results_v2.R)
   rr <- fread(paste0(input_path,'/effect_size_meta.csv'))[, .SD, .SDcols = c(list_of_cols, 'direction_IV')]
-  rr[, (week) := ifelse(direction_IV=='decrease', 1, 0)]
+  rr[, (week) := fcase(direction_IV == 'decrease',      -1,
+                       direction_IV == 'indeterminate',  0,
+                       direction_IV == 'increase',       1)]
   rr$direction_IV <- NULL
 
   list(p_val = p_val, rr = rr)
@@ -120,144 +128,72 @@ context_counties <- context_counties[context_id %in% all_contexts]
 
 
 ### 2. CATEGORIZE CONTEXTS
+# Shorthand: G = -1 (decrease), R = 1 (increase), N = not green (0 or 1), * = any value.
+# Weeks are ordered -2, -1, 0, 1, 2. The groups overlap, so membership is stored as one
+# logical column per group (in_A ... in_D). Membership is NA when a week the rule
+# depends on has no result.
+group_labels <- c(A = 'A: NNGNN',
+                  B = 'B: **GNN',
+                  C = 'C: **R**',
+                  D = 'D: NNNNN')
+group_cols <- paste0('in_', names(group_labels))
 
-## 2(a) Precision of each test (flat vs. noisy)
-# Among contexts with no significant decrease in any week, separate those where the
-# data were flat (the test was precise enough to detect a meaningful drop, and none
-# occurred) from those where the data were too noisy for the test to detect one.
-#
-# For each context we ask: what is the smallest uniform decrease in visits, relative
-# to the model's median prediction at t = 0, that the test would have declared
-# significant? This is computed from the theta draws (theta = observed y - predicted
-# draw, log scale; thetas_context_[id].csv, week 0 version) by shifting every county's
-# observed value to (median prediction + log(1 - D)) and re-applying each test's rule:
-#   Test 1: a county is significant when Pr(theta >= 0) < 0.05, i.e. when
-#           q95(theta) - q50(theta) < -log(1 - D). The context is significant when the
-#           binomial p-value for the number of significant counties is < 0.05 (computed
-#           and rounded as in summarize_results_v2.R), so its detectable decrease is that of
-#           the k_crit-th most precise county, where k_crit is the number of significant
-#           counties the binomial test needs.
-#   Test 2: the inverse-variance (equal-effects) pooled log RR from summarize_results_v2.R
-#           (county yi = mean of its theta draws, vi = their variance; counties without
-#           population data are dropped, as there) indicates a decrease when the upper
-#           95% CI bound is < 0. Shifting every county's yi to log(1 - D), this happens
-#           when 1.96 * SE < -log(1 - D), where SE = sqrt(1 / sum(1 / vi)). (For Test 2 the
-#           shift is relative to the mean prediction, since the IV estimate pools means.)
-# A context is 'flat' if its test could have detected a decrease of detect_cutoff
-# (default 20%) and 'noisy' otherwise.
-#
-# Flat contexts can also be ones where visits did fall but the model predicted the
-# fall (e.g. a steady pre-onset decline). These are flagged (anticipated_drop) when the
-# observed decrease at t = 0, relative to the mean of the pre-onset weeks (median
-# across counties), is at least detect_cutoff.
-detect_cutoff <- 0.20
+# week columns ordered by shift, and the columns each rule depends on
+week_num   <- as.integer(week_cols)
+week_cols  <- week_cols[order(week_num)]
+week_num   <- sort(week_num)
+other_cols <- week_cols[week_num != 0]   # every week except t0
+after_cols <- week_cols[week_num > 0]    # t+1, t+2
 
-# Binomial rule from summarize_results_v2.R: smallest number of significant counties
-# (out of n) for which round(binom_p, 2) < 0.05; NA if no number suffices
-calc_k_crit <- function(n){
-  k <- seq_len(n)
-  ok <- round(pbinom(k - 1, n, 0.05, lower.tail = FALSE), 2) < 0.05
-  if (any(ok)) min(k[ok]) else NA_integer_
-}
+# TRUE if no value in the columns is -1; NA if any is missing
+not_green <- function(dt, cols) Reduce(`&`, lapply(cols, function(col) dt[[col]] != -1))
 
-# county populations (Test 2 drops counties without one, as in summarize_results_v2.R)
-pop_ids <- unique(fread(paste0(covar_dir, 'population.csv'))[!is.na(pop), location_id])
-
-calc_precision <- function(context){
-  ctx_locs <- context_counties[context_id == context, location_id]
-
-  # detectable decrease for each test, from the theta draws
-  thetas <- fread(paste0(root_dir, week0_vers, '/batched_output/thetas_context_', context, '.csv'))
-  thetas <- thetas[location_id %in% ctx_locs]
-  draw_cols <- grep('^draw_', names(thetas), value = TRUE)
-  theta_mat <- as.matrix(thetas[, ..draw_cols])
-  n_missing <- length(setdiff(ctx_locs, thetas$location_id))
-  if (n_missing > 0) message('Context ', context, ': ', n_missing, ' county(ies) have no theta draws')
-
-  # Test 1 (log scale, per county), then the k_crit-th smallest
-  county_L <- apply(theta_mat, 1, function(x) diff(quantile(x, c(0.5, 0.95), na.rm = TRUE)))
-  k_crit <- calc_k_crit(length(county_L))
-  L1 <- if (is.na(k_crit)) Inf else sort(county_L)[k_crit]
-  # Test 2 (log scale, inverse-variance pooled estimate)
-  vi <- apply(theta_mat[thetas$location_id %in% pop_ids, , drop = FALSE], 1, var, na.rm = TRUE)
-  L2 <- qnorm(0.975) * sqrt(1 / sum(1 / vi))
-
-  # observed decrease at t = 0 relative to the pre-onset mean
-  obs_dt <- fread(paste0(root_dir, week0_vers, '/batched_output/obs_context_', context, '.csv'))[
-    !is.na(y) & location_id %in% ctx_locs, .(location_id, time_id, y)]
-  obs_chg <- obs_dt[, .(chg = y[time_id == 0][1] - mean(y[time_id < 0])), by = location_id]
-
-  data.table(context_id    = context,
-             n_test        = length(county_L),
-             detect_test1  = 1 - exp(-unname(L1)),   # smallest detectable decrease (proportion)
-             detect_test2  = 1 - exp(-unname(L2)),
-             obs_drop      = 1 - exp(median(obs_chg$chg, na.rm = TRUE)))
-}
-
-precision_dt <- rbindlist(lapply(context_info$context_id, calc_precision))
-precision_dt[, anticipated_drop := obs_drop >= detect_cutoff]
-
-## 2(b) Assign groups
-group_labels <- c(A = 'A: week 0 only',
-                  B = 'B: all 0, flat',
-                  C = 'C: all 0, noisy',
-                  D = 'D: other')
-
-assign_groups <- function(dt, detect_col){
+assign_groups <- function(dt){
   # take mandate type/number from the context lookup table
   dt <- merge(copy(dt)[, .SD, .SDcols = c('context_id', week_cols)],
               context_info[, .(context_id, mandate_num, mandate_type)], by = 'context_id')
-  dt <- merge(dt, precision_dt[, .(context_id, detect_drop = get(detect_col), obs_drop, anticipated_drop)],
-              by = 'context_id', all.x = TRUE)
-  dt[, n_pos := rowSums(.SD), .SDcols = week_cols]
-  dt[, group := fcase(
-    get(week0_col) == 1 & n_pos == 1,             'A',
-    n_pos == 0 & detect_drop <= detect_cutoff,    'B',
-    n_pos == 0 & detect_drop >  detect_cutoff,    'C',
-    n_pos > 0,                                    'D'
-  )]
-  # the anticipated-drop flag only applies to flat contexts
-  dt[group != 'B' | is.na(group), anticipated_drop := NA]
-  # contexts missing a result for any week (or missing theta draws, if all weeks = 0) are left unassigned
-  n_missing <- dt[is.na(group), .N]
-  if (n_missing > 0) message(n_missing, ' context(s) could not be assigned a group (missing week results or obs data)')
-  dt[, group := factor(group, levels = names(group_labels), labels = group_labels)]
+  # result pattern across weeks, e.g. 'NNGNN' (? = missing)
+  dt[, pattern := do.call(paste0, lapply(.SD, function(x) fcase(x == -1, 'G', x == 1, 'R', x == 0, 'N',
+                                                                 default = '?'))),
+     .SDcols = week_cols]
+  t0 <- dt[[week0_col]]
+  dt[, in_A := t0 == -1 & not_green(dt, other_cols)]
+  dt[, in_B := t0 == -1 & not_green(dt, after_cols)]
+  dt[, in_C := t0 == 1]
+  dt[, in_D := not_green(dt, week_cols)]
+  # `==` and `&` give NA for missing weeks unless the result is already decided
+  # (e.g. t0 = 0 puts a context outside A and B whatever the other weeks are)
+  n_missing <- dt[, sum(Reduce(`|`, lapply(.SD, is.na))), .SDcols = group_cols]
+  if (n_missing > 0) message(n_missing, ' context(s) have undetermined membership in at least one group (missing week results)')
+  # combination of groups each context belongs to, e.g. 'A+B' (used for colouring)
+  dt[, groups := apply(.SD, 1, function(x){
+    g <- names(group_labels)[which(x)]
+    if (length(g) > 0) paste(g, collapse = '+') else if (anyNA(x)) 'Undetermined' else 'None'
+  }), .SDcols = group_cols]
   dt
 }
 
-test1_dt <- assign_groups(test1_dt, 'detect_test1')
-test2_dt <- assign_groups(test2_dt, 'detect_test2')
-
-print(dcast(test1_dt, mandate_num + mandate_type ~ group, fun.aggregate = length, value.var = 'context_id'))
-print(dcast(test2_dt, mandate_num + mandate_type ~ group, fun.aggregate = length, value.var = 'context_id'))
-message('Flat contexts where the model anticipated a decrease of >= ', detect_cutoff*100, '%: Test 1 = ',
-        test1_dt[anticipated_drop == TRUE, .N], ', Test 2 = ', test2_dt[anticipated_drop == TRUE, .N])
-
-# Figure: for contexts with no significant decrease in any week, the smallest decrease
-# the test could have detected vs. the decrease actually observed at t = 0
-plot_precision <- function(dt, test_name){
-  plot_dt <- merge(dt[group %in% group_labels[c('B', 'C')]],
-                   context_info[, .(context_id, state_abbrev)], by = 'context_id')
-  plot_dt[, category := factor(paste(mandate_num, mandate_type),
-                               levels = c('first restaurant', 'first bar', 'second restaurant', 'second bar'))]
-  # contexts that could not detect any decrease (too few counties for the binomial test) plot at 100%
-  plot_dt[, detect_plot := pmin(detect_drop, 1)]
-  ggplot(plot_dt, aes(x = detect_plot * 100, y = obs_drop * 100, colour = group)) +
-    geom_vline(xintercept = detect_cutoff * 100, linetype = 'dashed', colour = 'grey50') +
-    geom_hline(yintercept = detect_cutoff * 100, linetype = 'dotted', colour = 'grey50') +
-    geom_text(aes(label = state_abbrev), size = 2.8) +
-    facet_wrap(~category, drop = FALSE) +
-    scale_x_continuous(name = 'Smallest decrease the test could detect (%)') +
-    scale_y_continuous(name = 'Observed decrease at t = 0 vs. pre-onset mean (%)') +
-    scale_colour_manual(name = NULL, values = setNames(c('#C99700', '#D35400'), group_labels[c('B', 'C')])) +
-    theme_bw() +
-    theme(legend.position = 'bottom') +
-    ggtitle(paste0(test_name, ': contexts with no significant decrease in any week'),
-            subtitle = paste0('Dashed line = ', detect_cutoff*100, '% cutoff (left: flat, right: noisy). ',
-                              'Flat contexts above the dotted line had a decrease the model anticipated.'))
+# Long table: one row per context and group it belongs to
+groups_long <- function(dt){
+  long <- melt(dt[, .SD, .SDcols = c('context_id', group_cols)], id.vars = 'context_id',
+               variable.name = 'group', value.name = 'member', variable.factor = FALSE)
+  long <- long[member == TRUE, .(context_id, group = sub('^in_', '', group))]
+  long[, group := factor(group_labels[group], levels = group_labels)]
+  long
 }
-print(plot_precision(test1_dt, 'Test 1'))
-print(plot_precision(test2_dt, 'Test 2'))
+
+test1_dt <- assign_groups(test1_dt)
+test2_dt <- assign_groups(test2_dt)
+
+# Number of contexts in each group (contexts can be counted in more than one group)
+count_groups <- function(dt){
+  dt[, c(.(n_contexts = .N), lapply(.SD, function(x) sum(x, na.rm = TRUE)),
+         .(in_none = sum(groups == 'None'))),
+     by = .(mandate_num, mandate_type), .SDcols = group_cols]
+}
+print(count_groups(test1_dt))
+print(count_groups(test2_dt))
+print(dcast(test2_dt, pattern ~ mandate_num + mandate_type, fun.aggregate = length, value.var = 'context_id'))
 
 
 ### 3. CONTEXT-LEVEL COVARIATES
@@ -320,73 +256,65 @@ cases_ctx <- merge(cases_ctx, cases_dt, by.x = c('location_id', 'onset_date'),
 cases_ctx <- cases_ctx[, .(cases_per_10k = sum(cuml_cases) / sum(pop) * 10000), by = context_id]
 covars_dt <- merge(covars_dt, cases_ctx, by = 'context_id', all.x = TRUE)
 
-# Variable labels; skewed variables are log-transformed for the ANOVA
+# Variable labels; skewed variables are log-transformed for the t-test
 covar_info <- data.table(
   var   = c('pct_rep', 'pct_rep_sd', 'base_visits', 'base_visits_cv', 'cases_per_10k', 'population'),
   label = c('% voted Republican (2020)', 'Political heterogeneity (SD of county % Rep)',
             'Baseline visits per 10K (2019 median)', 'Baseline visit heterogeneity (CV across counties)',
             'Cumulative cases per 10K at onset', 'Population'),
-  log_for_anova = c(FALSE, FALSE, TRUE, FALSE, TRUE, TRUE)
+  log_for_test = c(FALSE, FALSE, TRUE, FALSE, TRUE, TRUE)
 )
 
 # Drop baseline visits for now
 covar_info <- covar_info[! var %like% 'base']
 
 ### 4. STATISTICAL TESTS
-# Separately for each test, mandate category and covariate:
-#  - one-way ANOVA across the four groups (log scale for skewed variables)
-#  - Kruskal-Wallis test (non-parametric; robust to small, skewed groups)
-#  - pairwise Wilcoxon tests (Holm-adjusted) when Kruskal-Wallis p < alpha
+# The groups overlap, so each group is compared with all other contexts of the same
+# test and mandate category. Separately for each test, mandate category, group and covariate:
+#  - Welch t-test, group vs. rest (log scale for skewed variables)
+#  - Wilcoxon rank-sum test, group vs. rest (non-parametric; robust to small, skewed groups)
+# Wilcoxon p-values are Holm-adjusted across the four groups within each test, mandate
+# category and covariate. A comparison needs at least 2 contexts on each side. Contexts
+# whose membership is undetermined (missing week results) are left out of that comparison.
 
 mandate_cats <- CJ(mandate_num = c('first', 'second'), mandate_type = c('restaurant', 'bar'))
 mandate_cats[, category := paste(mandate_num, mandate_type)]
 
+# Compare x (original scale) between members and non-members; the t-test uses y
+# (x, or log(x) for skewed variables)
+test_in_vs_rest <- function(x, y, member){
+  ok <- !is.na(member) & is.finite(x) & is.finite(y)
+  x <- x[ok]; y <- y[ok]; member <- member[ok]
+  n_in <- sum(member); n_out <- sum(!member)
+  t_p <- w_p <- NA_real_
+  if (n_in >= 2 && n_out >= 2) {
+    t_p <- tryCatch(t.test(y[member], y[!member])$p.value, error = function(e) NA_real_)
+    w_p <- wilcox.test(x[member], x[!member], exact = FALSE)$p.value
+  }
+  data.table(n_in = n_in, n_out = n_out,
+             median_in  = if (n_in  > 0) as.numeric(median(x[member]))  else NA_real_,
+             median_out = if (n_out > 0) as.numeric(median(x[!member])) else NA_real_,
+             t_p = t_p, wilcox_p = w_p)
+}
+
 compare_groups <- function(test_dt, test_name, m_num, m_type){
-  dt <- merge(test_dt[!is.na(group) & mandate_num == m_num & mandate_type == m_type,
-                      .(context_id, mandate_num, mandate_type, group)],
+  dt <- merge(test_dt[mandate_num == m_num & mandate_type == m_type,
+                      .SD, .SDcols = c('context_id', 'mandate_num', 'mandate_type', 'pattern', 'groups', group_cols)],
               covars_dt, by = 'context_id')
   category <- paste(m_num, m_type)
 
-  summary_list  <- list()
-  pairwise_list <- list()
-
-  for (i in seq_len(nrow(covar_info))) {
+  summary_dt <- rbindlist(lapply(seq_len(nrow(covar_info)), function(i){
     v <- covar_info[i, var]
-    sub <- dt[!is.na(get(v)) & is.finite(get(v))]
-    sub[, y := if (covar_info[i, log_for_anova]) log(get(v)) else get(v)]
-    # only keep groups with at least 2 contexts
-    keep <- sub[, .N, by = group][N >= 2, group]
-    sub <- sub[group %in% keep]
-    sub[, group := droplevels(group)]
+    x <- dt[[v]]
+    y <- if (covar_info[i, log_for_test]) log(x) else x
+    res <- rbindlist(lapply(names(group_labels), function(g){
+      cbind(data.table(group = group_labels[[g]]), test_in_vs_rest(x, y, dt[[paste0('in_', g)]]))
+    }))
+    res[, wilcox_p_holm := p.adjust(wilcox_p, method = 'holm')]
+    cbind(data.table(test = test_name, category = category, variable = v, label = covar_info[i, label]), res)
+  }))
 
-    anova_p <- kw_p <- NA_real_
-    if (uniqueN(sub$group) >= 2) {
-      anova_p <- summary(aov(y ~ group, data = sub))[[1]][['Pr(>F)']][1]
-      kw_p <- kruskal.test(sub[[v]], sub$group)$p.value
-
-      if (!is.na(kw_p) && kw_p < alpha) {
-        pw <- pairwise.wilcox.test(sub[[v]], sub$group, p.adjust.method = 'holm', exact = FALSE)$p.value
-        pw <- as.data.table(as.table(pw))[!is.na(N)]
-        setnames(pw, c('group_1', 'group_2', 'p_holm'))
-        pairwise_list[[v]] <- cbind(test = test_name, category = category, variable = v, pw)
-      }
-    }
-
-    # group medians (original scale) for interpretation
-    meds <- dt[!is.na(get(v)), .(median = as.numeric(median(get(v)))), by = group]
-    meds <- if (nrow(meds) > 0) dcast(meds, . ~ group, value.var = 'median')[, -1] else data.table()
-    if (ncol(meds) > 0) setnames(meds, paste0('median_', substr(names(meds), 1, 1)))
-
-    summary_list[[v]] <- cbind(
-      data.table(test = test_name, category = category, variable = v, label = covar_info[i, label],
-                 n_contexts = nrow(sub), n_groups = uniqueN(sub$group),
-                 anova_p = anova_p, kruskal_p = kw_p),
-      meds)
-  }
-
-  list(test = test_name, category = category, data = dt,
-       summary = rbindlist(summary_list, fill = TRUE),
-       pairwise = rbindlist(pairwise_list, fill = TRUE))
+  list(test = test_name, category = category, data = dt, summary = summary_dt)
 }
 
 results <- list()
@@ -397,47 +325,57 @@ for (k in seq_len(nrow(mandate_cats))) {
   results[[paste('Test 2', m_num, m_type)]] <- compare_groups(test2_dt, 'Test 2', m_num, m_type)
 }
 
-summary_dt  <- rbindlist(lapply(results, `[[`, 'summary'), fill = TRUE)
-pairwise_dt <- rbindlist(lapply(results, `[[`, 'pairwise'), fill = TRUE)
-setcolorder(summary_dt, intersect(c('test', 'category', 'variable', 'label', 'n_contexts', 'n_groups',
-                                    'anova_p', 'kruskal_p', paste0('median_', names(group_labels))),
-                                  names(summary_dt)))
-setorder(summary_dt, test, category)
+summary_dt <- rbindlist(lapply(results, `[[`, 'summary'))
+setorder(summary_dt, test, category)   # stable: keeps covariate and group order
 
 num_cols <- names(summary_dt)[sapply(summary_dt, is.numeric)]
 print(copy(summary_dt)[, (num_cols) := lapply(.SD, signif, 3), .SDcols = num_cols][])
-if (nrow(pairwise_dt) > 0) print(pairwise_dt)
+print(summary_dt[!is.na(wilcox_p_holm) & wilcox_p_holm < alpha])
 
 fwrite(copy(summary_dt)[, (num_cols) := lapply(.SD, signif, 3), .SDcols = num_cols][],
        paste0(root_dir, week0_vers,'/group_comparison.csv'))
 
 ### 5. PLOTS
+# Each context is shown once for every group it belongs to, plus once in 'All contexts'
+all_label <- 'All contexts'
+with_all_contexts <- function(dt, members){
+  out <- rbind(merge(dt, members, by = 'context_id', allow.cartesian = TRUE),
+               copy(dt)[, group := all_label])
+  out[, group := factor(as.character(group), levels = c(group_labels, all_label))]
+  out
+}
+
 plot_groups <- function(res){
   if (nrow(res$data) == 0) return(NULL)
-  plot_dt <- melt(res$data, id.vars = c('context_id', 'group'),
-                  measure.vars = covar_info$var, variable.name = 'var')
+  plot_dt <- melt(res$data, id.vars = 'context_id', measure.vars = covar_info$var,
+                  variable.name = 'var', variable.factor = FALSE)
+  plot_dt <- with_all_contexts(plot_dt, groups_long(res$data))
   plot_dt <- merge(plot_dt, covar_info, by = 'var')
   # label each point with its state abbreviation
   plot_dt <- merge(plot_dt, context_info[, .(context_id, state_abbrev)], by = 'context_id')
   # log scale for the most skewed variables
   plot_dt[var %in% c('population', 'cases_per_10k'), value := log(value)]
   plot_dt[, label := factor(label, levels = covar_info$label)]
-  # annotate each panel with the Kruskal-Wallis p-value
-  pvals <- merge(res$summary[, .(var = variable, kruskal_p)], covar_info[, .(var, label)], by = 'var')
-  pvals[, label := factor(label, levels = covar_info$label)]
+  # annotate each group with its Holm-adjusted Wilcoxon p-value (group vs. rest)
+  pvals <- merge(res$summary[!is.na(wilcox_p_holm), .(var = variable, group, wilcox_p_holm)],
+                 covar_info[, .(var, label)], by = 'var')
+  pvals[, `:=`(label = factor(label, levels = covar_info$label),
+               group = factor(group, levels = c(group_labels, all_label)))]
 
-  ggplot(plot_dt[!is.na(value)], aes(x = group, y = value)) +
+  ggplot(plot_dt[!is.na(value) & is.finite(value)], aes(x = group, y = value)) +
     geom_boxplot(outlier.shape = NA, colour = 'grey65') +
     geom_text(aes(label = state_abbrev), size = 2.5, alpha = 0.8,
               position = position_jitter(width = 0.2, height = 0, seed = 1)) +
-    geom_text(data = pvals, aes(x = -Inf, y = Inf, label = paste0('KW p = ', signif(kruskal_p, 2))),
-              hjust = -0.1, vjust = 1.5, size = 3) +
+    geom_text(data = pvals, aes(x = group, y = -Inf, label = paste0('p = ', signif(wilcox_p_holm, 2))),
+              vjust = -0.5, size = 2.6) +
     facet_wrap(~label, scales = 'free_y') +
-    scale_x_discrete(name = NULL, labels = function(x) substr(x, 1, 1)) +
-    scale_y_continuous(name = NULL) +
+    scale_x_discrete(name = NULL, drop = FALSE) +
+    scale_y_continuous(name = NULL, expand = expansion(mult = c(0.12, 0.05))) +   # room for the p-values
     theme_bw() +
-    ggtitle(paste0(res$test, ', ', res$category, ' closures: context characteristics by verdict group'),
-            subtitle = paste(paste(group_labels, collapse = '; '), '\n(population and cases shown as log(x))'))
+    theme(axis.text.x = element_text(angle = 30, hjust = 1)) +
+    ggtitle(paste0(res$test, ', ', res$category, ' closures: context characteristics by result group'),
+            subtitle = paste0('Groups overlap; p = Holm-adjusted Wilcoxon test, group vs. all other contexts\n',
+                              '(population and cases shown as log(x))'))
 }
 
 # one plot per test x mandate category
@@ -454,22 +392,24 @@ states_sf <- states_sf[states_sf$ADM0_NAME == "United States" &
                        !(states_sf$ADM1_NAME %in% c("Alaska", "Hawaii")), ]
 
 # Shared categories and colors (same for every map, so one legend covers all)
-map_levels <- c("YYGYY", "YYYYY (flat)", "YYYYY (noisy)", "Other",
+map_levels <- c("In group", "Not in group", "Undetermined (missing weeks)",
                 "Excluded (< 10 counties)", "No mandate / unassigned")
-map_colors <- setNames(c("#48A860", "#FDD03B", "#FF7F00", "#4682b4", "grey75", "grey92"), map_levels)
-letter_to_cat <- c(A = "YYGYY", B = "YYYYY (flat)", C = "YYYYY (noisy)", D = "Other")
+map_colors <- setNames(c("#1F618D", "#AED6F1", "grey55", "grey75", "grey92"), map_levels)
 
 # Full lookup table (before the min_counties filter), to flag states excluded for size
 all_lookup <- fread(lookup_path)[, .(mandate_num, mandate_type, state_abbrev, N)]
 
-# Map the result group of each state's context for one test x mandate category
-map_groups <- function(res_name, show_legend = TRUE){
+# Map membership in group g for one test x mandate category
+map_groups <- function(res_name, g){
   res <- results[[res_name]]
   m_num  <- res$data$mandate_num[1]
   m_type <- res$data$mandate_type[1]
 
-  # group letter -> map category (copy so results is not modified)
-  dt <- copy(res$data)[, .(context_id, cat = unname(letter_to_cat[substr(as.character(group), 1, 1)]))]
+  member <- res$data[[paste0('in_', g)]]
+  dt <- data.table(context_id = res$data$context_id,
+                   cat = fcase(is.na(member),    "Undetermined (missing weeks)",
+                               member %in% TRUE, "In group",
+                               default =         "Not in group"))
   dt <- merge(dt, context_state_map[, .(context_id, state_abbrev)], by = "context_id")[, .(state_abbrev, cat)]
 
   # states whose context was too small to analyze
@@ -484,17 +424,20 @@ map_groups <- function(res_name, show_legend = TRUE){
   ggplot(map_sf) +
     geom_sf(aes(fill = cat), colour = "white", linewidth = 0.2) +
     coord_sf(crs = 5070) +   # CONUS Albers equal-area
-    scale_fill_manual(name = "Result group", values = map_colors, drop = FALSE,
-                      guide = if (show_legend) "legend" else "none") +
-    labs(title = paste(tools::toTitleCase(m_num), m_type, "mandate")) +
+    scale_fill_manual(name = NULL, values = map_colors, drop = FALSE) +
+    labs(title = group_labels[[g]]) +
     theme_void(base_size = 11)
 }
 
-# Side-by-side maps with a single shared legend (drop = FALSE keeps every category in it)
-(map_groups("Test 2 first restaurant") + map_groups("Test 2 first bar", show_legend = FALSE)) +
-  plot_layout(guides = "collect") +
-  plot_annotation(title = "Test 2: result group by state") +
-  theme(legend.position = "bottom")
+# One 2 x 2 panel per mandate (one map per group) with a single shared legend
+map_panel <- function(res_name, title){
+  wrap_plots(lapply(names(group_labels), function(g) map_groups(res_name, g)), ncol = 2) +
+    plot_layout(guides = "collect") +
+    plot_annotation(title = title) &
+    theme(legend.position = "bottom")
+}
+print(map_panel("Test 2 first restaurant", "Test 2, first restaurant mandate: result group membership by state"))
+print(map_panel("Test 2 first bar",        "Test 2, first bar mandate: result group membership by state"))
 
 
 ### 7. Effect Size
@@ -504,10 +447,9 @@ eff_dt <- fread(file.path(root_dir,week0_vers,'effect_size_meta.csv'))
 eff_dt <- eff_dt[, .(context_id, RR = RR_IV, RR_lower = RR_IV_lower, RR_upper = RR_IV_upper)]
 
 # Plot effect size (inverse-variance pooled RR and 95% CI) against each covariate for group A
-# ("week 0 only") contexts. Groups come from Test 2, which is the test based on
-# effect_size_meta.csv.
+# (NNGNN) contexts. Groups come from Test 2, which is the test based on effect_size_meta.csv.
 plot_effect_size <- function(res, subtitle){
-  ctx_dt <- res$data[group == group_labels[['A']]]
+  ctx_dt <- res$data[in_A == TRUE]
   if (nrow(ctx_dt) == 0) return(NULL)
 
   plot_dt <- melt(ctx_dt, id.vars = 'context_id', measure.vars = covar_info$var,
@@ -546,9 +488,9 @@ dining_dt <- fread(file.path(mandate_root,'first_restaurant_close.csv'))
 bar_dt <- fread(file.path(mandate_root,'first_bar_close.csv'))
 mandate_dt <- fread(file.path(mandate_root,'other_mandate_time_series.csv'))
 
-# Compare the timing of mandate onset across the four Test 2 result groups, for
-# first mandates only: first restaurant closure (dining_dt) for the restaurant
-# contexts and first bar closure (bar_dt) for the bar contexts.
+# Compare the timing of mandate onset between each Test 2 result group and all other
+# contexts, for first mandates only: first restaurant closure (dining_dt) for the
+# restaurant contexts and first bar closure (bar_dt) for the bar contexts.
 #
 # Onset dates are county-level, so each context is summarised by the median onset
 # date across its counties (as listed in the locs_by_context file). The earliest
@@ -557,8 +499,8 @@ mandate_dt <- fread(file.path(mandate_root,'other_mandate_time_series.csv'))
 onset_types  <- c('restaurant', 'bar')
 onset_labels <- c(restaurant = 'First restaurant closure', bar = 'First bar closure')
 
-# County-level onset dates for the Test 2 contexts with an assigned group
-onset_cty <- merge(test2_dt[!is.na(group) & mandate_num == 'first', .(context_id, mandate_type, group)],
+# County-level onset dates for the Test 2 first-mandate contexts
+onset_cty <- merge(test2_dt[mandate_num == 'first', .(context_id, mandate_type)],
                    county_map[mandate_num == 'first', .(context_id, location_id)], by = 'context_id')
 first_onset <- rbind(dining_dt[, .(location_id, onset_date, mandate_type = 'restaurant')],
                      bar_dt[,    .(location_id, onset_date, mandate_type = 'bar')])
@@ -573,76 +515,74 @@ onset_ctx <- onset_cty[!is.na(onset_num), .(n_counties   = .N,
                                              onset_median = median(onset_num),
                                              onset_min    = min(onset_num),
                                              onset_max    = max(onset_num)),
-                       by = .(context_id, mandate_type, group)]
+                       by = .(context_id, mandate_type)]
 onset_ctx[, onset_spread_days := onset_max - onset_min]
 onset_ctx <- merge(onset_ctx, context_info[, .(context_id, state_abbrev)], by = 'context_id')
+onset_ctx <- merge(onset_ctx, test2_dt[, .SD, .SDcols = c('context_id', 'groups', group_cols)], by = 'context_id')
+
+# Long version: one row per context and group it belongs to
+onset_long <- merge(onset_ctx[, !group_cols, with = FALSE], groups_long(test2_dt), by = 'context_id')
 
 # Group-level description of context median onset dates
-onset_summary <- onset_ctx[, .(n_contexts   = .N,
-                               median_onset = num_to_date(median(onset_median)),
-                               q25_onset    = num_to_date(quantile(onset_median, 0.25)),
-                               q75_onset    = num_to_date(quantile(onset_median, 0.75)),
-                               earliest     = num_to_date(min(onset_median)),
-                               latest       = num_to_date(max(onset_median)),
-                               median_within_ctx_spread_days = median(onset_spread_days)),
-                           by = .(mandate_type, group)]
+onset_summary <- onset_long[, .(n_contexts   = .N,
+                                median_onset = num_to_date(median(onset_median)),
+                                q25_onset    = num_to_date(quantile(onset_median, 0.25)),
+                                q75_onset    = num_to_date(quantile(onset_median, 0.75)),
+                                earliest     = num_to_date(min(onset_median)),
+                                latest       = num_to_date(max(onset_median)),
+                                median_within_ctx_spread_days = median(onset_spread_days)),
+                            by = .(mandate_type, group)]
 onset_summary[, mandate_type := factor(mandate_type, levels = onset_types)]
 setorder(onset_summary, mandate_type, group)
 print(onset_summary)
 
-# Tests: Kruskal-Wallis across groups (groups with >= 2 contexts), followed by
-# Holm-adjusted pairwise Wilcoxon tests when KW p < alpha (as in section 4)
-onset_tests    <- list()
-onset_pairwise <- list()
-for (m_type in onset_types) {
+# Tests: Wilcoxon rank-sum, group vs. all other contexts, Holm-adjusted across the four
+# groups within each mandate type (as in section 4)
+onset_tests <- rbindlist(lapply(onset_types, function(m_type){
   sub <- onset_ctx[mandate_type == m_type]
-  keep <- sub[, .N, by = group][N >= 2, group]
-  sub <- sub[group %in% keep]
-  sub[, group := droplevels(group)]
-
-  kw_p <- NA_real_
-  if (uniqueN(sub$group) >= 2) {
-    kw_p <- kruskal.test(sub$onset_median, sub$group)$p.value
-    if (!is.na(kw_p) && kw_p < alpha) {
-      pw <- pairwise.wilcox.test(sub$onset_median, sub$group, p.adjust.method = 'holm', exact = FALSE)$p.value
-      pw <- as.data.table(as.table(pw))[!is.na(N)]
-      setnames(pw, c('group_1', 'group_2', 'p_holm'))
-      onset_pairwise[[m_type]] <- cbind(mandate_type = m_type, pw)
-    }
-  }
-  onset_tests[[m_type]] <- data.table(mandate_type = m_type, n_contexts = nrow(sub),
-                                      n_groups = uniqueN(sub$group), kruskal_p = kw_p)
-}
-onset_tests    <- rbindlist(onset_tests)
-onset_pairwise <- rbindlist(onset_pairwise)
+  res <- rbindlist(lapply(names(group_labels), function(g){
+    cbind(data.table(mandate_type = m_type, group = group_labels[[g]]),
+          test_in_vs_rest(sub$onset_median, sub$onset_median, sub[[paste0('in_', g)]]))
+  }))
+  res[, wilcox_p_holm := p.adjust(wilcox_p, method = 'holm')]
+}))
+onset_tests[, `:=`(median_in = num_to_date(median_in), median_out = num_to_date(median_out))]
 print(onset_tests)
-if (nrow(onset_pairwise) > 0) print(onset_pairwise)
 
 # Figure 1: one point per context (state abbreviation) at its median county onset
-# date; boxplots summarise the distribution of context medians within each group
-plot_onset <- copy(onset_ctx)
+# date, repeated for every group it belongs to and in 'All contexts'; boxplots
+# summarise the distribution of context medians within each group
+plot_onset <- with_all_contexts(onset_ctx[, .(context_id, mandate_type, state_abbrev, onset_median)],
+                                groups_long(test2_dt))
 plot_onset[, onset_median := num_to_date(onset_median)]
-facet_labs <- onset_tests[, setNames(paste0(onset_labels[mandate_type], ' (KW p = ', signif(kruskal_p, 2), ')'),
-                                     mandate_type)]
-plot_onset[, facet := factor(facet_labs[mandate_type], levels = facet_labs[onset_types])]
+plot_onset[, facet := factor(onset_labels[mandate_type], levels = onset_labels[onset_types])]
+onset_pvals <- onset_tests[!is.na(wilcox_p_holm)]
+onset_pvals[, `:=`(facet = factor(onset_labels[mandate_type], levels = onset_labels[onset_types]),
+                   group = factor(group, levels = c(group_labels, all_label)))]
 
 onset_plot <- ggplot(plot_onset, aes(x = group, y = onset_median)) +
   geom_boxplot(outlier.shape = NA, colour = 'grey65') +
   geom_text(aes(label = state_abbrev), size = 2.5, alpha = 0.8,
             position = position_jitter(width = 0.2, height = 0, seed = 1)) +
+  geom_text(data = onset_pvals, aes(x = group, y = as.Date(-Inf, origin = '1970-01-01'), label = paste0('p = ', signif(wilcox_p_holm, 2))),
+            vjust = -0.5, size = 2.6) +
   facet_wrap(~facet, scales = 'free_y') +
-  scale_x_discrete(name = NULL, labels = function(x) substr(x, 1, 1)) +
-  scale_y_date(name = 'Onset date (median across counties)', date_labels = '%b %d') +
+  scale_x_discrete(name = NULL, drop = FALSE) +
+  scale_y_date(name = 'Onset date (median across counties)', date_labels = '%b %d',
+               expand = expansion(mult = c(0.12, 0.05))) +
   theme_bw() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1)) +
   ggtitle('Test 2, first closures: mandate onset date by result group',
-          subtitle = paste(group_labels, collapse = '; '))
+          subtitle = 'Groups overlap; p = Holm-adjusted Wilcoxon test, group vs. all other contexts')
 print(onset_plot)
 
 # Figure 2: within-state variation in onset date. One row per context, ordered by
 # its median onset date; circle size is the share of the context's counties with
-# that onset date, the black tick marks the median, and colour shows the result group
-var_cty <- merge(onset_cty[!is.na(onset_num), .(context_id, mandate_type, group, onset_num)],
-                 onset_ctx[, .(context_id, state_abbrev, onset_median, onset_spread_days)], by = 'context_id')
+# that onset date, the black tick marks the median, and colour shows the combination
+# of result groups the context belongs to
+var_cty <- merge(onset_cty[!is.na(onset_num), .(context_id, mandate_type, onset_num)],
+                 onset_ctx[, .(context_id, state_abbrev, groups, onset_median, onset_spread_days)], by = 'context_id')
+var_cty[, groups := factor(groups, levels = sort(unique(groups)))]
 # order rows within each mandate type by median onset (the key keeps the two panels separate)
 var_cty[, row_key := paste(state_abbrev, mandate_type, sep = '__')]
 row_order <- unique(var_cty[order(mandate_type, -onset_median, state_abbrev), row_key])
@@ -652,15 +592,16 @@ var_cty[, `:=`(onset_date = num_to_date(onset_num), onset_median = num_to_date(o
 var_med <- unique(var_cty[, .(row_key, facet, onset_median)])
 
 onset_var_plot <- ggplot(var_cty, aes(x = onset_date, y = row_key)) +
-  geom_count(aes(size = after_stat(prop), colour = group, group = row_key), alpha = 0.6) +
+  geom_count(aes(size = after_stat(prop), colour = groups, group = row_key), alpha = 0.6) +
   geom_point(data = var_med, aes(x = onset_median), shape = '|', size = 4, colour = 'black') +
   facet_wrap(~facet, scales = 'free') +
   scale_y_discrete(name = NULL, labels = function(x) sub('__.*', '', x)) +
   scale_x_date(name = 'County onset date', date_labels = '%b %d') +
   scale_size_area(name = 'Share of counties', max_size = 5) +
-  scale_colour_brewer(name = 'Result group', palette = 'Dark2', drop = FALSE) +
+  scale_colour_brewer(name = 'Result groups', palette = 'Dark2', drop = FALSE) +
   theme_bw() +
   theme(axis.text.y = element_text(size = 6)) +
   ggtitle('Test 2, first closures: within-state variation in mandate onset date',
-          subtitle = 'One row per state, ordered by median onset; | = median county onset date')
+          subtitle = paste0('One row per state, ordered by median onset; | = median county onset date\n',
+                            paste(group_labels, collapse = '; ')))
 print(onset_var_plot)
