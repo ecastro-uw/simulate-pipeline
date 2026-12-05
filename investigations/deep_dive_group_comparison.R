@@ -33,7 +33,7 @@ library(sf)
 source("/ihme/cc_resources/libraries/current/r/get_location_metadata.R")
 
 # args
-Scenario <- 'C_new'
+Scenario <- 'C_flex'
 alpha    <- 0.05
 min_counties <- 10   # drop contexts with fewer counties than this
 

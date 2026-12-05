@@ -9,7 +9,7 @@
 source("/ihme/cc_resources/libraries/current/r/get_location_metadata.R")
 
 # Versions
-Scenario <- 'C_new'
+Scenario <- 'C_flex'
 versions_path <- '/ihme/scratch/users/ems2285/thesis/inputs/sensitivity_version_ids.csv'
 versions_dt <- fread(versions_path, colClasses = 'character')[scenario==Scenario]
 
@@ -77,7 +77,7 @@ load_thetas <- function(version_id, week, method){
 }
 
 # Extract and combine Measure 2 for all contexts and cutpoints
-theta_list <- Map(load_thetas, versions_dt$version, versions_dt$week, method='RE') # method: IV = inverse variance weights, RE = random effects
+theta_list <- Map(load_thetas, versions_dt$version, versions_dt$week, method='IV') # method: IV = inverse variance weights, RE = random effects
 merged_thetas <- Reduce(function(x, y) merge(x, y, by = c("mandate_num", "mandate_type", "state_abbrev"), all = TRUE), theta_list)
 
 # Sort as desired
@@ -88,4 +88,4 @@ merged_thetas <- merged_thetas[, .(mandate_num, mandate_type, state_abbrev, `-2`
 
 # Save
 fwrite(merged_thetas,
-       paste0('/ihme/scratch/users/ems2285/thesis/outputs/shift_ITS_experiment_meta_theta_exp_',Scenario,'_RE.csv'))
+       paste0('/ihme/scratch/users/ems2285/thesis/outputs/shift_ITS_experiment_meta_theta_exp_',Scenario,'_IV.csv'))

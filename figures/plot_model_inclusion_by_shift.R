@@ -29,7 +29,7 @@ dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
 # Optional: a saved copy of the old (min-rule) context_lookup_inv2_intersect_v3.csv, used only to
 # check that the old rule is reproduced correctly here. NULL to skip the check.
-old_reference_path <- NULL
+old_reference_path <- '/ihme/scratch/users/ems2285/thesis/outputs/outputs/20261013.02/inputs/context_lookup_table.csv'
 
 # shift weeks and their file tags
 shifts <- data.table(week  = c(-2, -1, 0, 1, 2),

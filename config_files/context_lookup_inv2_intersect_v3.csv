@@ -106,5 +106,5 @@ context_id,country,ADMN,mandate_type,mandate_num,outcome,state_abbrev,N,model_1,
 105,USA,2,bar,second,visits to bars,IL,33,1,1,1,1,1,1,0,0,0,0,0
 106,USA,2,bar,second,visits to bars,IA,6,1,1,1,1,1,1,0,0,0,0,0
 107,USA,2,bar,second,visits to bars,MN,17,1,1,1,1,1,1,0,0,0,0,0
-108,USA,2,bar,second,visits to bars,OR,23,1,1,1,1,1,1,0,0,0,0,0
+108,USA,2,bar,second,visits to bars,OR,23,1,1,1,1,1,1,1,0,0,0,1
 109,USA,2,bar,second,visits to bars,VT,7,1,1,1,1,0,0,0,0,0,0,0

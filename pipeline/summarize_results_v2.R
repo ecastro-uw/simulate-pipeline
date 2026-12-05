@@ -21,7 +21,7 @@ library(metafor)
 source("/ihme/cc_resources/libraries/current/r/get_location_metadata.R")
 
 # args
-version_id <- '20261013.04'
+version_id <- '20261201.05'
 #missing_contexts <- ''
 inv_num <- 2
 

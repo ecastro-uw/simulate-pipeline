@@ -25,7 +25,7 @@ source("/ihme/cc_resources/libraries/current/r/get_location_metadata.R")
 
 # --- Args ---
 inv_num <- 2
-mandate_shift_wks <- 0
+mandate_shift_wks <- -2
 suffix    <- 'inv2_v3'     # For distinguishing output file names
 country   <- 'USA'      # USA or Brazil
 loc_units <- 'counties' # states or counties
@@ -36,7 +36,7 @@ data_source <- 'safegraph'
 # TRUE:  restrict to the counties/context ids shared across all shift weeks (written by
 #        combine_location_groups.R) and re-evaluate the covariate inclusion criteria on those
 #        counties for this shift week. Writes context_lookup_inv2_intersect[_SHIFT]_v3.csv only.
-restrict_to_intersect <- FALSE
+restrict_to_intersect <- TRUE
 intersect_suffix      <- 'inv2_intersect_v3'   # suffix of the files written by combine_location_groups.R
 
 shift_tags <- c('-2' = '_TWO_WEEKS_PRE', '-1' = '_ONE_WEEK_PRE', '0' = '',
