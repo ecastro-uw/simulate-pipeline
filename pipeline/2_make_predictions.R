@@ -9,14 +9,14 @@ make_predictions <- function(data, pipeline_inputs){
   w <- configs$w
   d <- configs$d
   use_param_uncertainty <- isTRUE(configs[["use_param_uncertainty"]])
-  spread <- 4 # total number of weeks to be forecast (3 weeks pre + 1 week post event)
+  spread <- 3 # total number of weeks to be forecast (2 weeks pre + 1 week post event)
   
   # Use each model to forecast the desired number of time steps
   pred_all <- function(mod, dt, spread, w, d){
     model <- get(mod)
     
     # For each model, provide n weeks of training data and the model will produce d forecasts for the
-    # (n+w)th week. Iteratively hold out the last 4, 3, 2, and 1 weeks of data to make out-of-sample preds.
+    # (n+w)th week. Iteratively hold out the last 3, 2, and 1 weeks of data to make out-of-sample preds.
     list_of_results <- vector("list", spread)
     hold_out <- seq(spread, w)
     for (i in seq_along(hold_out)){
