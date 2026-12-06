@@ -124,7 +124,8 @@ results <- foreach(
   results_output <- cbind(rep_id = r, one_rep$results_output)
   
   # (8) Ensemble weights
-  weights_dt <- cbind(rep_id = r, one_rep$weights_dt)
+  # (the pipeline returns weights by target week; keep the final forecast's weights, target week 0)
+  weights_dt <- cbind(rep_id = r, one_rep$weights_dt[target_time_id == 0])
   
   # (9) Sigmas
   sigmas_dt <- cbind(rep_id = r, one_rep$sigmas_dt)

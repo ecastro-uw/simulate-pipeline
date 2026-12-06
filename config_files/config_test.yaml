@@ -1,6 +1,19 @@
 ---
-lookup_suffix: inv2_intersect_v3 #must match onset_shift_wks for intersect lookups
+lookup_suffix: inv2_intersect_v3 #context definitions: context_defs_{suffix}.csv (shared by all shift weeks)
 loc_lookup_suffix: inv2_intersect_v3 #locations shared by all shift weeks
+candidate_models: #pool of candidate models; inclusion in the ensemble is decided per context and target week
+  - model_1
+  - model_2
+  - model_3
+  - model_4
+  - model_5
+  - model_6
+  - model_7
+  - model_8
+  - model_9
+  - model_10
+  - model_11
+mandate_change_threshold: 0.10 #mandate covariate included if >= this share of locations turn the mandate on/off in the training window
 perform_meas: WIS
 w: 1  #number of weeks ahead to forecast
 d: 1000 #number of draws

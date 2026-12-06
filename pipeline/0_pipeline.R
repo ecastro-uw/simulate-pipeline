@@ -8,6 +8,7 @@ pipeline <- function(pipeline_inputs, param_set=NULL){
   
   source(file.path(code_dir,'simulations/1_simulate_data.R'))
   source(file.path(code_dir,'pipeline/1_prep_data.R'))
+  source(file.path(code_dir,'pipeline/select_models.R'))
   source(file.path(code_dir,'pipeline/2_make_predictions.R'))
   source(file.path(code_dir,'pipeline/3_ensemble.R'))
   source(file.path(code_dir,'pipeline/4_adjust_UI.R'))
@@ -23,16 +24,19 @@ pipeline <- function(pipeline_inputs, param_set=NULL){
   data_end <- Sys.time()
   data_time <- data_end - data_start
   
+  # (1b) Determine which candidate models are eligible for each target week
+  inclusion_dt <- select_models(data, pipeline_inputs)
+
   # (2) Make predictions
   pred_start <- Sys.time()
-  preds_by_model <- make_predictions(data, pipeline_inputs)
+  preds_by_model <- make_predictions(data, pipeline_inputs, inclusion_dt)
   sigmas_dt <- unique(preds_by_model[,.(model, time_id, sigma)])
   pred_end <- Sys.time()
   pred_time <- pred_end - pred_start
   
   # (3) Ensemble
   ensemble_start <- Sys.time()
-  ensemble_out_list <- ensemble(data, preds_by_model, pipeline_inputs)
+  ensemble_out_list <- ensemble(data, preds_by_model, pipeline_inputs, inclusion_dt)
   unadj_results <- ensemble_out_list$unadj_results
   unadj_results2 <- ensemble_out_list$unadj_results2
   weights_dt <- ensemble_out_list$weights
@@ -167,8 +171,11 @@ pipeline <- function(pipeline_inputs, param_set=NULL){
   
   # (14) Sigmas
   # sigmas_dt
+
+  # (15) Candidate model inclusion by target week
+  # inclusion_dt
   
-  # (15) Time stamps
+  # (16) Time stamps
   time_stamps <- c(data_time = data_time, pred_time = pred_time, ensemble_time = ensemble_time, adjust_time = adjust_time)
   
   return(list(obs_dt = data,
@@ -185,5 +192,6 @@ pipeline <- function(pipeline_inputs, param_set=NULL){
               weights_dt = weights_dt,
               fit_stats_dt = fit_stats_dt,
               sigmas_dt = sigmas_dt,
+              model_inclusion_dt = inclusion_dt,
               time_stamps = time_stamps))
 }

@@ -327,6 +327,8 @@ dt_all[convergence!=0]
 all_weights <- rbindlist(
   lapply(1:24, function(x) {
     dt <- fread(paste0(root_dir,'/batched_output/ens_weights_context_',x,'.csv'))
+    # weights are saved by target week; show the final forecast's weights (target week 0)
+    if ('target_time_id' %in% names(dt)) dt <- dt[target_time_id == 0]
     dt[, context := x]
     dt
   }),

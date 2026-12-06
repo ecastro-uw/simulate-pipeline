@@ -1,7 +1,8 @@
 # Make predictions
 # Generates predictions with uncertainty by model, location, and time step
+# Each model only forecasts the target weeks for which it is eligible (see select_models.R)
 
-make_predictions <- function(data, pipeline_inputs){
+make_predictions <- function(data, pipeline_inputs, inclusion_dt){
   
   # Set some values
   configs <- pipeline_inputs$configs
@@ -16,11 +17,14 @@ make_predictions <- function(data, pipeline_inputs){
     model <- get(mod)
     
     # For each model, provide n weeks of training data and the model will produce d forecasts for the
-    # (n+w)th week. Iteratively hold out the last 3, 2, and 1 weeks of data to make out-of-sample preds.
-    list_of_results <- vector("list", spread)
+    # (n+1)th week. Iteratively hold out the last 3, 2, and 1 weeks of data to make out-of-sample preds.
+    # Skip target weeks for which the model is not eligible.
+    eligible_weeks <- inclusion_dt[model == mod & eligible == 1, target_time_id]
     hold_out <- seq(spread, w)
+    list_of_results <- vector("list", length(hold_out))
     for (i in seq_along(hold_out)){
       drop_n <- hold_out[i]
+      if (!((-drop_n + 1) %in% eligible_weeks)) next
       train_dt <- dt[time_id <= (-drop_n)]
       list_of_results[[i]] <- model(dataset=train_dt, w, d, use_param_uncertainty)
     }

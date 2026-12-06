@@ -155,8 +155,9 @@ prep_data <- function(pipeline_inputs){
   
   
   ### (3) Finally, add covariate data (if fitting models with covariates)
-  model_nums <- as.numeric(gsub('model_', '', pipeline_inputs$configs$models))
-  if(any(model_nums > 3)){
+  # needs_covariates() is defined in pipeline/select_models.R
+  use_covars <- needs_covariates(pipeline_inputs$configs$models)
+  if(use_covars){
     ## 3(a) Other mandates
     mandate_dt <- fread(paste0(input_subdir,'other_mandate_time_series.csv'))[location_id %in% location_list]
     outcome_dt <- merge(outcome_dt, mandate_dt, by=c('location_id','date'), all.x=T)
@@ -191,7 +192,7 @@ prep_data <- function(pipeline_inputs){
   }
   
   ### (4) Summarize to weekly level
-  if(any(model_nums > 3)){
+  if(use_covars){
     weekly_dt <- outcome_dt[, .(v = sum(v),
                                 pct_edu = sum(primary_edu)/7,
                                 pct_gathering = sum(gatherings50i100o)/7,
@@ -217,7 +218,7 @@ prep_data <- function(pipeline_inputs){
     # Outcome measure is the log of normalized visit counts, with an offset to avoid log(0)
     dt <- weekly_dt[, y := log((v + 0.5) / mean_base)]
     
-    if(any(model_nums > 3)){
+    if(use_covars){
       dt <- dt[, .(location_id, time_id, y, cases_pc, deaths_pc,
                    pct_edu, pct_gathering, pct_gym, pct_retail,
                    pct_sah, pct_dining, pct_bar)]
@@ -232,7 +233,7 @@ prep_data <- function(pipeline_inputs){
   # separate variable containing lagged y data is defined.
   # Two weeks are needed to cover the 2-week lagged sum for cases/deaths;
   # the nearer padding week also supplies the 1-week lagged mandate values.
-  if(any(model_nums > 3)){
+  if(use_covars){
     lag_pad_wks <- 2L
     
     train_start_per_loc <- outcome_dt[

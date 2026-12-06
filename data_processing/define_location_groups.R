@@ -4,6 +4,11 @@
 #                                       and to the associated candidate models.
 # (2) locs_by_context_{suffix}.csv    - Long-format mapping of location_id to context_id.
 # (3) dropped_locations_{suffix}.csv  - Log of locations dropped during QC and the reason.
+#
+# NOTE: The pipeline no longer reads the model_* columns written by section 3. Candidate model
+#   inclusion is decided within the pipeline for each context and forecast target week
+#   (pipeline/select_models.R, which also uses a revised mandate criterion). The second pass
+#   (restrict_to_intersect = TRUE) is therefore not needed to run the pipeline.
 
 
 # Investigation 1:

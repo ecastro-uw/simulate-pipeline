@@ -42,14 +42,6 @@ if (length(loc_list)==0) {
   stop("No locations found in locs_by_context.csv for context_id: ", context)
 }
 
-# Load all candidate models associated with the context id
-cols <- grep("^model_", names(context_info), value = TRUE)
-list_of_models <- cols[unlist(context_info[1, ..cols]) == 1]
-list_of_files <- paste0(code_dir,"/models/",list_of_models,".R")
-for (file in list_of_files){
-  source(file)
-}
-
 # Prep pipeline inputs
 configs <- read_yaml(config_path)
 configs$country <- context_info$country
@@ -57,6 +49,13 @@ configs$location_type <- ifelse(context_info$ADMN==1,'states','counties')
 configs$mandates <- context_info$mandate_type
 configs$imposition <- context_info$mandate_num
 configs$data_source <- ifelse(context_info$outcome=='retail visits', 'google', 'safegraph')
+
+# Load the pool of candidate models. Which of these are included in the ensemble is decided
+# within the pipeline, by target week (see pipeline/select_models.R)
+list_of_models <- unlist(configs$candidate_models)
+for (file in paste0(code_dir,"/models/",list_of_models,".R")){
+  source(file)
+}
 configs$models <- list_of_models
 
 pipeline_inputs <- list(configs = configs,
@@ -92,4 +91,5 @@ fwrite(result$weights_dt,           paste0(out_dir,'/batched_output/ens_weights_
 fwrite(result$fit_stats_dt,         paste0(out_dir,'/batched_output/ens_fit_stats_', suffix,'.csv'))
 fwrite(result$sigmas_dt,            paste0(out_dir,'/batched_output/sigmas_',        suffix,'.csv'))
 fwrite(coverage_dt,                 paste0(out_dir,'/batched_output/coverage_',      suffix,'.csv'))
+fwrite(result$model_inclusion_dt,   paste0(out_dir,'/batched_output/model_inclusion_',suffix,'.csv'))
 

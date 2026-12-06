@@ -24,25 +24,24 @@ out_dir <- set_up(out_root)
 configs <- read_yaml(config_path)
 write_yaml(configs, paste0(out_dir,'/inputs/config.yaml'))
 
-# Intersect lookups are shift-week specific (candidate models differ by shift week), so make sure
-# the lookup matches onset_shift_wks
-if (grepl('intersect', configs$lookup_suffix)) {
-  shift_tags <- c('-2' = '_TWO_WEEKS_PRE', '-1' = '_ONE_WEEK_PRE', '0' = '',
-                  '1'  = '_ONE_WEEK_POST', '2'  = '_TWO_WEEKS_POST')
-  shift <- if (is.null(configs$onset_shift_wks)) 0 else configs$onset_shift_wks
-  tag <- shift_tags[as.character(shift)]
-  if (is.na(tag)) stop('No intersect lookup defined for onset_shift_wks = ', shift)
-  has_tag <- vapply(shift_tags, grepl, logical(1), x = configs$lookup_suffix, fixed = TRUE)
-  tags_present <- names(shift_tags)[shift_tags != '' & has_tag]
-  ok <- if (tag == '') length(tags_present) == 0 else identical(tags_present, as.character(shift))
-  if (!ok) {
-    stop('lookup_suffix (', configs$lookup_suffix, ') does not match onset_shift_wks (', shift, '). ',
-         if (tag == '') 'Expected no shift tag.' else paste0('Expected it to contain "', tag, '".'))
-  }
+# Candidate model pool. Which candidate models are included in the ensemble is decided within
+# the pipeline for each context and target week (see pipeline/select_models.R)
+if (is.null(configs$candidate_models)) stop('configs$candidate_models must list the candidate model pool.')
+model_files <- file.path(code_dir, 'models', paste0(unlist(configs$candidate_models), '.R'))
+if (!all(file.exists(model_files))) {
+  stop('Missing model file(s): ', paste(model_files[!file.exists(model_files)], collapse = ', '))
 }
 
-# Context look-up table
-context_lookup <- fread(paste0(code_dir,'/config_files/context_lookup_',configs$lookup_suffix,'.csv'))
+# Context look-up table (context definitions). Prefer context_defs_{suffix}.csv; otherwise fall back
+# to context_lookup_{suffix}.csv, ignoring its model_* columns.
+defs_path <- paste0(code_dir,'/config_files/context_defs_',configs$lookup_suffix,'.csv')
+if (!file.exists(defs_path)) defs_path <- paste0(code_dir,'/config_files/context_lookup_',configs$lookup_suffix,'.csv')
+context_lookup <- fread(defs_path)
+model_cols <- grep('^model_', names(context_lookup), value = TRUE)
+if (length(model_cols) > 0) {
+  message('Ignoring model_* columns in ', basename(defs_path), '; candidate models are selected within the pipeline.')
+  context_lookup[, (model_cols) := NULL]
+}
 n_contexts <- nrow(context_lookup)
 fwrite(context_lookup, paste0(out_dir,'/inputs/context_lookup_table.csv'))
 

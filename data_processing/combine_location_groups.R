@@ -10,6 +10,12 @@
 #      re-evaluates the covariate inclusion criteria on the intersect counties and writes one
 #      context_lookup_inv2_intersect[_SHIFT]_v3.csv per shift week. Candidate models may therefore
 #      differ across shift weeks, while the locations and context ids are the same.
+#
+# NOTE: Step 3 is no longer needed by the pipeline. Candidate model inclusion is now decided within
+#   the pipeline for each context and forecast target week (pipeline/select_models.R), so every shift
+#   week runs from context_defs_inv2_intersect_v3.csv + locs_by_context_inv2_intersect_v3.csv, with
+#   onset_shift_wks set in the config. The context_lookup_inv2_intersect[_SHIFT]_v3.csv files are no
+#   longer read by pipeline/00_launcher.R.
 
 library(data.table)
 
