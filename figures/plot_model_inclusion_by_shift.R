@@ -1,3 +1,8 @@
+# NOTE: SUPERSEDED. This script relies on the shift-specific lookups with model_* columns
+#   (context_lookup_inv2[_intersect][_SHIFT]_v3.csv) and the second pass of define_location_groups.R,
+#   which have been removed. Candidate model inclusion is now decided within the pipeline for each
+#   context and forecast target week; see batched_output/model_inclusion_context_*.csv in each run.
+#
 # Candidate model inclusion by mandate shift week: per-week rule vs. old all-5-weeks rule
 #
 # Per-week rule (current): for each shift week (onset shifted -2, -1, 0, +1, +2 weeks), the

@@ -42,16 +42,16 @@ version_id <- '20261013.02'   # only used by check_against_pipeline() and the ou
 root_dir  <- '/ihme/scratch/users/ems2285/thesis/outputs/outputs/'
 covar_dir <- '/ihme/scratch/users/ems2285/thesis/aim_3/processed_data/USA_counties/'
 config_dir  <- '/ihme/homes/ems2285/repos/simulate-pipeline/config_files/'
-lookup_path <- paste0(config_dir, 'context_lookup_inv2_intersect_v3.csv')    # which contexts to analyze
-locs_path   <- paste0(config_dir, 'locs_by_context_inv2_intersect_v3.csv')   # which counties are in each context
-drop_path   <- paste0(config_dir, 'dropped_locations_inv2_v3.csv') # which counties are not included in the context and why
+lookup_path <- paste0(config_dir, 'context_lookup_inv2_INTERSECT.csv')    # which contexts to analyze
+locs_path   <- paste0(config_dir, 'locs_by_context_inv2_INTERSECT.csv')   # which counties are in each context
+drop_path   <- paste0(config_dir, 'dropped_locations_inv2_NO_SHIFT.csv') # which counties are not included in the context and why
 # The intersect contexts also exclude counties dropped in any onset-shift sensitivity analysis.
 # These logs are used to explain exclusions that are not in drop_path.
 sens_drop_paths <- c(
-  'two weeks pre'  = paste0(config_dir, 'dropped_locations_inv2_TWO_WEEKS_PRE_v3.csv'),
-  'one week pre'   = paste0(config_dir, 'dropped_locations_inv2_ONE_WEEK_PRE_v3.csv'),
-  'one week post'  = paste0(config_dir, 'dropped_locations_inv2_ONE_WEEK_POST_v3.csv'),
-  'two weeks post' = paste0(config_dir, 'dropped_locations_inv2_TWO_WEEKS_POST_v3.csv')
+  'two weeks pre'  = paste0(config_dir, 'dropped_locations_inv2_TWO_WEEKS_PRE.csv'),
+  'one week pre'   = paste0(config_dir, 'dropped_locations_inv2_ONE_WEEK_PRE.csv'),
+  'one week post'  = paste0(config_dir, 'dropped_locations_inv2_ONE_WEEK_POST.csv'),
+  'two weeks post' = paste0(config_dir, 'dropped_locations_inv2_TWO_WEEKS_POST.csv')
 )
 out_dir <- paste0(root_dir, version_id, '/county_timeseries/')
 

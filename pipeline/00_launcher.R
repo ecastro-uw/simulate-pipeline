@@ -32,22 +32,27 @@ if (!all(file.exists(model_files))) {
   stop('Missing model file(s): ', paste(model_files[!file.exists(model_files)], collapse = ', '))
 }
 
-# Context look-up table (context definitions). Prefer context_defs_{suffix}.csv; otherwise fall back
-# to context_lookup_{suffix}.csv, ignoring its model_* columns.
-defs_path <- paste0(code_dir,'/config_files/context_defs_',configs$lookup_suffix,'.csv')
-if (!file.exists(defs_path)) defs_path <- paste0(code_dir,'/config_files/context_lookup_',configs$lookup_suffix,'.csv')
-context_lookup <- fread(defs_path)
-model_cols <- grep('^model_', names(context_lookup), value = TRUE)
-if (length(model_cols) > 0) {
-  message('Ignoring model_* columns in ', basename(defs_path), '; candidate models are selected within the pipeline.')
-  context_lookup[, (model_cols) := NULL]
+# Context look-up table: context_lookup_{suffix}.csv, where suffix = inv2_{TAG}. TAG is either a
+# mandate shift (e.g. NO_SHIFT, TWO_WEEKS_PRE) or INTERSECT (locations shared by all shift weeks).
+# A single shift-week lookup must match onset_shift_wks; the INTERSECT lookup works with any shift.
+shift_tags <- c('-2' = 'TWO_WEEKS_PRE', '-1' = 'ONE_WEEK_PRE', '0' = 'NO_SHIFT',
+                '1'  = 'ONE_WEEK_POST', '2'  = 'TWO_WEEKS_POST')
+shift <- if (is.null(configs$onset_shift_wks)) 0 else configs$onset_shift_wks
+lookup_tag <- sub('^inv[0-9]+_', '', configs$lookup_suffix)
+if (lookup_tag %in% shift_tags && lookup_tag != shift_tags[as.character(shift)]) {
+  stop('lookup_suffix (', configs$lookup_suffix, ') does not match onset_shift_wks (', shift, ').')
+}
+
+context_lookup <- fread(paste0(code_dir,'/config_files/context_lookup_',configs$lookup_suffix,'.csv'))
+if (any(grepl('^model_', names(context_lookup)))) {
+  stop('context_lookup_', configs$lookup_suffix, '.csv has model_* columns (old format). ',
+       'Regenerate it with data_processing/define_location_groups.R.')
 }
 n_contexts <- nrow(context_lookup)
 fwrite(context_lookup, paste0(out_dir,'/inputs/context_lookup_table.csv'))
 
-# Location look-up table (loc_lookup_suffix lets all shift weeks share one intersect locs file)
-loc_suffix <- if (is.null(configs$loc_lookup_suffix)) configs$lookup_suffix else configs$loc_lookup_suffix
-loc_lookup <- fread(paste0(code_dir,'/config_files/locs_by_context_',loc_suffix,'.csv'))[context_id %in% context_lookup$context_id]
+# Location look-up table
+loc_lookup <- fread(paste0(code_dir,'/config_files/locs_by_context_',configs$lookup_suffix,'.csv'))[context_id %in% context_lookup$context_id]
 fwrite(loc_lookup, paste0(out_dir,'/inputs/locs_by_context.csv'))
 
 
