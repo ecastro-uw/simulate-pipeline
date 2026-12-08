@@ -33,7 +33,7 @@ source("/ihme/cc_resources/libraries/current/r/get_location_metadata.R")
 
 # --- Args ---
 inv_num <- 2
-mandate_shift_wks <- 0  # Shift mandate onset dates by this many weeks (-2 to 2)
+mandate_shift_wks <- 2  # Shift mandate onset dates by this many weeks (-2 to 2)
 country   <- 'USA'      # USA or Brazil
 loc_units <- 'counties' # states or counties
 data_source <- 'safegraph'
@@ -58,7 +58,7 @@ fixed_train_wks  <- TRUE    # TRUE: all contexts use exactly max_train_wks of tr
                             # Should match 'fixed_train_wks' in config.yaml
 padding          <- 1       # Washout period after first lift (weeks); should match 'padding' in config.yaml
 max_train_wks    <- 8       # Training window length (weeks); should match 'default_train_wks' in config.yaml
-min_train_wks    <- 5       # Shortest training window used in the pipeline (weeks -8 to -4, for the earliest hold-out forecast)
+min_train_wks    <- 6       # Shortest training window used in the pipeline (weeks -8 to -3, for the earliest hold-out forecast)
 min_train_flex   <- 3       # Flexibility window around minimum for second impositions (weeks; only used if fixed_train_wks is FALSE)
 # Second imposition must be >= this many weeks after first lift
 min_interval_wks <- if (fixed_train_wks) max_train_wks + padding else 8
