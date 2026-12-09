@@ -20,6 +20,9 @@
 #   model_inclusion_scenarios.csv - number of contexts with each model in the week-0 ensemble under
 #                                 the current rule and alternatives (also printed)
 #   Console: consistency checks on batched_output/model_inclusion_context_*.csv
+#
+# Retail closures (non_essential_retail_close) and stay-at-home orders (stay_at_home) have no
+# candidate model; they are reported for reference (what a model on that covariate would do).
 
 library(data.table)
 library(ggplot2)
@@ -55,6 +58,9 @@ mandate_map <- data.table(
   model     = c('model_7', 'model_8', 'model_9', 'model_10', NA, NA, NA)
 )
 mandate_map[, pct_col := paste0('pct_', covar)]
+
+# Mandates shown in the figure and printed tables, with display labels
+report_covars <- c(edu = 'edu', gathering = 'gathering', gym = 'gym', bar = 'bar', retail = 'retail', sah = 'SAH')
 
 
 ### (2) BUILD WEEKLY MANDATE COVARIATES BY CONTEXT ###
@@ -121,19 +127,20 @@ fwrite(timing, file.path(diag_dir, 'mandate_change_timing.csv'))
 
 timing[, label := paste(context_id, mandate_num, mandate_type, state_abbrev)]
 timing[, label := factor(label, levels = unique(label[order(-context_id)]))]
-p <- ggplot(timing[covar %in% c('edu', 'gathering', 'gym', 'bar')],
-            aes(x = first_wk, y = label, fill = share)) +
+plot_dt <- timing[covar %in% names(report_covars)]
+plot_dt[, covar_label := factor(report_covars[covar], levels = report_covars)]
+p <- ggplot(plot_dt, aes(x = first_wk, y = label, fill = share)) +
   geom_tile() +
   geom_vline(xintercept = -2.5, linetype = 'dashed') +   # changes left of this line count for the week-0 ensemble
   geom_vline(xintercept = -1.5, linetype = 'dotted') +   # changes left of this line make a model eligible at week 0
-  facet_wrap(~covar, nrow = 1) +
+  facet_wrap(~covar_label, nrow = 1, drop = FALSE) +
   scale_fill_viridis_c(limits = c(0, 1)) +
   scale_x_continuous(breaks = -9:1) +
   labs(x = 'Week of first status change (relative to onset)', y = NULL, fill = 'Share of\ncounties',
        title = 'When do mandate covariates first change?',
        subtitle = 'Dashed: must change left of this line to enter the week-0 ensemble. Dotted: eligible at week 0 only.') +
   theme_bw() + theme(axis.text.y = element_text(size = 5))
-ggsave(file.path(diag_dir, 'mandate_change_timing.pdf'), p, width = 14, height = max(6, nrow(context_lookup) * 0.12),
+ggsave(file.path(diag_dir, 'mandate_change_timing.pdf'), p, width = 20, height = max(6, nrow(context_lookup) * 0.12),
        limitsize = FALSE)
 
 
@@ -264,12 +271,19 @@ scen_wide <- dcast(scen_dt, scenario ~ model, value.var = 'n_contexts')
 scen_wide <- scen_wide[match(names(scenarios), scenario)]
 setcolorder(scen_wide, c('scenario', paste0('model_', 7:11)))
 
+# Retail and SAH have no candidate model: count the contexts where the covariate would pass
+count_covar_passes <- function(v, cv) v[covar == cv, sum(pass, na.rm = TRUE)]
+for (cv in c('retail', 'sah')) {
+  scen_wide[, paste0(report_covars[[cv]], ' (no model)') :=
+              vapply(names(scenarios), function(s) count_covar_passes(scenarios[[s]], cv), numeric(1))]
+}
+
 # Optional: old lookup flags
 if (!is.null(old_lookup_path)) {
   old <- fread(old_lookup_path)
   old_counts <- old[context_id %in% context_lookup$context_id,
                     lapply(.SD, sum), .SDcols = paste0('model_', 7:11)][, scenario := paste('old lookup:', basename(old_lookup_path))]
-  scen_wide <- rbind(scen_wide, old_counts, use.names = TRUE)
+  scen_wide <- rbind(scen_wide, old_counts, use.names = TRUE, fill = TRUE)  # no retail/SAH flags (NA)
 }
 fwrite(scen_wide, file.path(diag_dir, 'model_inclusion_scenarios.csv'))
 message('\nNumber of contexts (of ', nrow(context_lookup), ') with each model in the week-0 ensemble:')
@@ -277,5 +291,7 @@ print(scen_wide)
 
 # Where do the covariate mandates change? Share of context-mandates by week of first change
 message('\nWeek of first status change (number of counties, all contexts):')
-print(dcast(first_change[covar %in% c('edu', 'gathering', 'gym', 'bar'), .N, by = .(covar, first_wk)],
-            covar ~ first_wk, value.var = 'N', fill = 0))
+first_tab <- dcast(first_change[covar %in% names(report_covars), .N, by = .(covar, first_wk)],
+                   covar ~ first_wk, value.var = 'N', fill = 0)
+first_tab <- first_tab[order(match(covar, names(report_covars)))][, covar := report_covars[covar]]
+print(first_tab)
