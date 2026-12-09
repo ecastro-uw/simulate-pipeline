@@ -10,8 +10,7 @@
 #             turned on or off) in at least `mandate_change_threshold` (default 10%) of the
 #             locations in the context.
 #   Cases/deaths: the 2-week lagged sum must be non-zero in more than 5 location-weeks.
-#   Same-type mandates are never used as covariates (collinear with the outcome):
-#             dining for restaurant contexts, bar for bar contexts.
+#   Same-type mandates are never used as covariates: dining for restaurant contexts, bar for bar contexts.
 #
 # Covariates are constructed exactly as in the model files (models/model_*.R).
 
