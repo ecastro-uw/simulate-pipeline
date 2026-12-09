@@ -30,8 +30,10 @@ if (!exists('version_id')) version_id <- '20261208.01'
 if (!exists('code_dir'))   code_dir   <- '/ihme/homes/ems2285/repos/simulate-pipeline'
 if (!exists('out_root'))   out_root   <- '/ihme/scratch/users/ems2285/thesis/outputs/outputs/'
 if (!exists('input_dir'))  input_dir  <- '/ihme/scratch/users/ems2285/thesis/aim_3/processed_data/'
-# Optional: a lookup with the old model_* flags (e.g. context_lookup_inv2_intersect_v3.csv) to compare against
-if (!exists('old_lookup_path')) old_lookup_path <- NULL
+# Optional: a lookup with the old model_* flags to compare against (NULL to skip), e.g. the fixed-ensemble
+# run's inputs/context_lookup_table.csv. Context ids must match the run being diagnosed.
+if (!exists('old_lookup_path')) old_lookup_path <- file.path(out_root, '20261013.02/inputs/context_lookup_table.csv')
+if (!is.null(old_lookup_path) && !file.exists(old_lookup_path)) old_lookup_path <- NULL
 
 source(file.path(code_dir, 'pipeline/select_models.R'))  # check_covariates(), model_covariate_rules
 
