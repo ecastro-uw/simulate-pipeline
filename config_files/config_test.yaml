@@ -12,6 +12,7 @@ candidate_models: #pool of candidate models; inclusion in the ensemble is decide
   - model_9
   - model_10
   - model_11
+  - pooled_nnet_model
 mandate_change_threshold: 0.10 #mandate covariate included if >= this share of locations turn the mandate on/off in the training window
 perform_meas: WIS
 w: 1  #number of weeks ahead to forecast

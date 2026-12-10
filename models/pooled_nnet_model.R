@@ -1,3 +1,6 @@
+# Pooled NNET: neural network AR(2) model with weights shared across locations
+# Covariates: None
+
 pooled_nnet_model <- function(dataset, w, d, use_param_uncertainty = TRUE){
 
   # Description of function:
@@ -16,11 +19,14 @@ pooled_nnet_model <- function(dataset, w, d, use_param_uncertainty = TRUE){
   # -------------------------------------------------------------------------
   dt <- copy(dataset)
   setorder(dt, location_id, time_id)
-  dt[, y_lag1 := shift(y, 1L), by = location_id]
-  dt[, y_lag2 := shift(y, 2L), by = location_id]
+  # Lags are built from y_covar (as in model_3), which holds the observed outcome in the
+  # lag-padding weeks where y = NA. Simulated data has no y_covar, so fall back to y.
+  lag_src <- if ('y_covar' %in% names(dt)) 'y_covar' else 'y'
+  dt[, y_lag1 := shift(get(lag_src), 1L), by = location_id]
+  dt[, y_lag2 := shift(get(lag_src), 2L), by = location_id]
 
-  # Training rows: drop time steps where either lag is missing
-  train_dt <- dt[!is.na(y_lag2)]
+  # Training rows: observed outcome with both lags available
+  train_dt <- dt[!is.na(y) & !is.na(y_lag1) & !is.na(y_lag2)]
 
   # -------------------------------------------------------------------------
   # (2) Fit one shared nnet on pooled training data
@@ -66,7 +72,7 @@ pooled_nnet_model <- function(dataset, w, d, use_param_uncertainty = TRUE){
   # -------------------------------------------------------------------------
 
   # Last observed row per location (contains y_t and y_lag1 = y_{t-1})
-  last_dt <- dt[, .SD[.N], by = location_id]
+  last_dt <- dt[!is.na(y), .SD[.N], by = location_id]
 
   locations   <- unique(dataset$location_id)
   results_list <- vector("list", length(locations))

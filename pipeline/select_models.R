@@ -30,7 +30,8 @@ model_covariate_rules <- list(
   model_8  = list(covars = 'gathering', logic = 'all'),                  # OLS: lagged y + gatherings
   model_9  = list(covars = 'gym', logic = 'all'),                        # OLS: lagged y + gym
   model_10 = list(covars = 'bar', logic = 'all'),                        # OLS: lagged y + bar
-  model_11 = list(covars = c('gathering', 'bar', 'edu', 'gym'), logic = 'any') # OLS: lagged y + sum of mandates
+  model_11 = list(covars = c('gathering', 'bar', 'edu', 'gym'), logic = 'any'), # OLS: lagged y + sum of mandates
+  pooled_nnet_model = list(covars = character(), logic = 'all')         # pooled NN AR(2)
 )
 
 # Does any model in the list require covariate data?
