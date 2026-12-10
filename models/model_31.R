@@ -1,7 +1,7 @@
-# Pooled NNET: neural network AR(2) model with weights shared across locations
+# Model 31: Pooled Neural Network Auto-Regressive Model
 # Covariates: None
 
-pooled_nnet_model <- function(dataset, w, d, use_param_uncertainty = TRUE){
+model_31 <- function(dataset, w, d, use_param_uncertainty = TRUE){
 
   # Description of function:
   # Fits a single neural network (nnet) on lag features pooled across all locations.
@@ -111,7 +111,7 @@ pooled_nnet_model <- function(dataset, w, d, use_param_uncertainty = TRUE){
     setnames(draws_dt, paste0("draw_", seq_len(d)))
 
     ids <- data.table(
-      model       = "pooled_nnet_model",
+      model       = "model_31",
       location_id = loc,
       time_id     = max(dataset[location_id == loc]$time_id) + w,
       sigma       = sigma
