@@ -27,6 +27,20 @@
 #                 Pass `highlight` (location_ids or county names) to emphasize and label a few.
 #   * 'auto'    - (default) a single facet page if the state fits on one page; otherwise an
 #                 overlay page followed by the paginated facet pages.
+#
+# Other mandates (optional): other_mandates = c('school', 'gathering') adds the timing of primary
+# school closures (primary_edu) and gathering restrictions (gatherings50i100o), from
+# other_mandate_time_series.csv (the same daily indicators the pipeline uses as covariates). They
+# are drawn as coloured bands beneath the visit series (a day counts as in effect when the
+# indicator is > 0):
+#   * facet   - one band per mandate per county, covering the days it was in effect in that
+#               county's window.
+#   * overlay - one band per mandate, with opacity = share of plotted counties where it was in
+#               effect that day. Solid bands mean every county had the same timing; faded or
+#               stepped bands show within-state variation.
+# The subtitle gives, for each mandate, how many plotted counties had it in effect during the
+# window and the range of start dates, and notes when timing varies within the state. The
+# bands are most useful where timing is (near-)uniform across the state, e.g. statewide orders.
 
 ### Prep
 # libraries
@@ -101,6 +115,25 @@ baseline_dt <- sg_dt[date >= as.Date('2020-01-03') & date <= as.Date('2020-02-06
                      by = .(category, location_id)]
 baseline_dt[n_days < 35, mean_base := NA_real_]
 baseline_dt[, n_days := NULL]
+
+
+# Other mandates: daily indicators, read from other_mandate_time_series.csv the first time they are needed
+other_mandate_cols    <- c(school = 'primary_edu', gathering = 'gatherings50i100o')
+other_mandate_labels  <- c(school = 'School closure', gathering = 'Gathering restriction')
+other_mandate_colours <- c('School closure' = '#009E73', 'Gathering restriction' = '#CC79A7')
+other_mandate_cache   <- new.env()
+get_other_mandates <- function() {
+  if (is.null(other_mandate_cache$dt)) {
+    dt <- fread(paste0(covar_dir, 'other_mandate_time_series.csv'),
+                select = c('location_id', 'date', unname(other_mandate_cols)))
+    dt <- melt(dt, id.vars = c('location_id', 'date'), variable.name = 'col', value.name = 'value')
+    dt[, mandate := unname(other_mandate_labels[match(as.character(col), other_mandate_cols)])]
+    dt <- dt[!is.na(value), .(location_id, date = as.Date(date), mandate, in_effect = value > 0)]
+    setkey(dt, location_id, mandate, date)
+    other_mandate_cache$dt <- dt
+  }
+  other_mandate_cache$dt
+}
 
 
 #### Helper functions
@@ -220,14 +253,80 @@ resolve_highlight <- function(highlight, status) {
 }
 
 
+# Periods when each other mandate was in effect, for counties with plotting windows
+# windows: location_id, win_start, win_end. Returns one row per period overlapping the window with the
+# full period (start, end) and its part within the window (xmin, xmax; xmax is the day after the last day).
+other_mandate_periods <- function(windows, mandates) {
+  md <- get_other_mandates()[location_id %in% windows$location_id & mandate %in% other_mandate_labels[mandates]]
+  md[, run := rleid(in_effect), by = .(location_id, mandate)]
+  runs <- md[in_effect == TRUE, .(start = min(date), end = max(date)), by = .(location_id, mandate, run)]
+  runs <- merge(runs, windows, by = 'location_id')[start <= win_end & end >= win_start]
+  runs[, `:=`(xmin = pmax(start, win_start), xmax = pmin(end, win_end) + 1)]
+  runs[, c('run', 'win_start', 'win_end') := NULL]
+  runs[]
+}
+
+# Share of counties with each other mandate in effect on each day, collapsed into runs of equal share
+other_mandate_share <- function(location_ids, date_rng, mandates) {
+  md <- get_other_mandates()[location_id %in% location_ids & mandate %in% other_mandate_labels[mandates] &
+                               date >= date_rng[1] & date <= date_rng[2]]
+  sh <- md[, .(share = mean(in_effect)), by = .(mandate, date)]
+  setorder(sh, mandate, date)
+  sh[, run := rleid(round(share, 3)), by = mandate]
+  sh[share > 0, .(xmin = min(date), xmax = max(date) + 1, share = mean(share)), by = .(mandate, run)][, run := NULL][]
+}
+
+# Subtitle text: how uniform the timing of each other mandate is across the plotted counties
+other_mandate_summary <- function(periods, n_counties, mandates) {
+  lines <- vapply(unname(other_mandate_labels[mandates]), function(m) {
+    p <- periods[mandate == m]
+    n_eff <- uniqueN(p$location_id)
+    if (n_eff == 0) return(paste0(m, ': not in effect in any plotted county during the window.'))
+    first_start <- p[, .(s = min(start)), by = location_id]$s
+    spread <- as.numeric(diff(range(first_start)))
+    paste0(m, ': in effect in ', n_eff, ' of ', n_counties, ' plotted counties; started ',
+           if (spread == 0) format(first_start[1], '%b %d, %Y')
+           else paste0(format(min(first_start), '%b %d, %Y'), ' - ', format(max(first_start), '%b %d, %Y')),
+           if (n_eff < n_counties || spread > 7) ' (timing varies within state).' else '.')
+  }, character(1))
+  paste(lines, collapse = '\n')
+}
+
+# Vertical placement of the mandate bands beneath the data, as fractions of the data's y-range
+band_offsets <- function(mandates) {
+  labs <- unname(other_mandate_labels[mandates])
+  k <- seq_along(labs)
+  data.table(mandate = labs, top = 0.04 + 0.07 * (k - 1), bottom = 0.09 + 0.07 * (k - 1))
+}
+
+# y-axis breaks that stay within the data, not the band area below it. The axis limits run from
+# lo - B * r (bottom of the lowest band) to hi, so the data start a fraction B / (1 + B) up the axis.
+breaks_above_bands <- function(B) {
+  function(lims) {
+    data_lo <- lims[1] + diff(lims) * B / (1 + B)
+    b <- breaks_extended()(c(data_lo, lims[2]))
+    b[b >= data_lo - 1e-9 * abs(diff(lims))]
+  }
+}
+
+
 #### Plot functions
 status_colours <- c(included = '#2C6E9B', dropped = '#D55E00')
 
-facet_page <- function(dt, events, shade, status, y_col, y_lab, free_y, free_x, n_col, title, subtitle, caption) {
+facet_page <- function(dt, events, shade, status, y_col, y_lab, free_y, free_x, n_col, title, subtitle, caption,
+                       bands = NULL) {
   facet_scales <- if (free_x && free_y) 'free' else if (free_x) 'free_x' else if (free_y) 'free_y' else 'fixed'
-  ggplot(dt, aes(x = week_mid, y = .data[[y_col]], colour = status)) +
+  p <- ggplot(dt, aes(x = week_mid, y = .data[[y_col]], colour = status)) +
     geom_rect(data = shade, inherit.aes = FALSE,
-              aes(xmin = onset_date, xmax = x_max, ymin = -Inf, ymax = Inf), fill = 'grey92') +
+              aes(xmin = onset_date, xmax = x_max, ymin = -Inf, ymax = Inf), fill = 'grey92')
+  if (!is.null(bands)) {
+    p <- p +
+      geom_rect(data = bands$rects, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax, fill = mandate)) +
+      geom_blank(data = bands$blank, inherit.aes = FALSE, aes(x = x, y = y)) +
+      scale_fill_manual(values = other_mandate_colours, limits = bands$labels, name = NULL)
+  }
+  p +
     geom_vline(data = events, aes(xintercept = date, linetype = event), colour = 'grey30', linewidth = 0.4) +
     geom_line(linewidth = 0.5, na.rm = TRUE) +
     geom_point(size = 0.9, na.rm = TRUE) +
@@ -236,7 +335,8 @@ facet_page <- function(dt, events, shade, status, y_col, y_lab, free_y, free_x, 
     scale_linetype_manual(values = c('Mandate onset' = 'dashed', 'Previous mandate lifted' = 'dotted'),
                           name = NULL) +
     scale_x_date(name = NULL, date_labels = '%b %d', breaks = breaks_pretty(n = 4)) +
-    scale_y_continuous(name = y_lab, labels = if (y_col == 'v') label_comma() else waiver()) +
+    scale_y_continuous(name = y_lab, labels = if (y_col == 'v') label_comma() else waiver(),
+                       breaks = if (!is.null(bands)) breaks_above_bands(bands$B) else waiver()) +
     labs(title = title, subtitle = subtitle, caption = caption) +
     theme_bw(base_size = 9) +
     theme(legend.position = 'top', strip.text = element_text(size = 7),
@@ -244,7 +344,8 @@ facet_page <- function(dt, events, shade, status, y_col, y_lab, free_y, free_x, 
           axis.text.x = element_text(size = 6))
 }
 
-overlay_plot <- function(dt, status, y_col, y_lab, highlight_ids, show_median, title, subtitle, caption) {
+overlay_plot <- function(dt, status, y_col, y_lab, highlight_ids, show_median, title, subtitle, caption,
+                         bands = NULL) {
   onsets_plot <- unique(dt[, .(location_id, onset_date, status)])
   onset_pts <- dt[time_id == 0 & !is.na(get(y_col))]
   # state median of included counties by week relative to onset, drawn at the median calendar position
@@ -259,6 +360,14 @@ overlay_plot <- function(dt, status, y_col, y_lab, highlight_ids, show_median, t
   p <- ggplot(dt, aes(x = week_mid, y = .data[[y_col]], group = location_id, colour = status))
   if (length(uniq_onsets) <= 3) {
     p <- p + geom_vline(xintercept = uniq_onsets, linetype = 'dashed', colour = 'grey30', linewidth = 0.4)
+  }
+  if (!is.null(bands)) {
+    p <- p +
+      geom_rect(data = bands$rects, inherit.aes = FALSE,
+                aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax, fill = mandate, alpha = share)) +
+      geom_blank(data = bands$blank, inherit.aes = FALSE, aes(x = x, y = y)) +
+      scale_fill_manual(values = other_mandate_colours, limits = bands$labels, name = NULL) +
+      scale_alpha_identity()
   }
   p <- p +
     geom_line(alpha = 0.35, linewidth = 0.3, na.rm = TRUE) +
@@ -284,7 +393,7 @@ overlay_plot <- function(dt, status, y_col, y_lab, highlight_ids, show_median, t
     p <- p + scale_y_continuous(name = paste(y_lab, '(pseudo-log scale)'), trans = pseudo_log_trans(base = 10),
                                 labels = label_comma(), breaks = c(0, 10, 100, 1e3, 1e4, 1e5, 1e6))
   } else {
-    p <- p + scale_y_continuous(name = y_lab)
+    p <- p + scale_y_continuous(name = y_lab, breaks = if (!is.null(bands)) breaks_above_bands(bands$B) else waiver())
   }
   p
 }
@@ -304,8 +413,11 @@ overlay_plot <- function(dt, status, y_col, y_lab, highlight_ids, show_median, t
 #                     so each panel shows its own window instead of a squashed shared one)
 #   highlight         location_ids or county names to emphasize in the overlay layout
 #   auto_threshold    'auto' switches to overlay + paginated facets above this many counties
+#   other_mandates    NULL (default) or any of c('school', 'gathering'): also show the timing of
+#                     primary school closures and/or gathering restrictions (see header)
 # Returns (invisibly) a list: plots (list of ggplots, one per page), data (weekly series), status
-# (every county in the state with included/dropped/no mandate and reason).
+# (every county in the state with included/dropped/no mandate and reason), and other_mandates
+# (periods each requested other mandate was in effect in each plotted county's window; NULL if none requested).
 plot_county_timeseries <- function(state, mandate_type = c('restaurant', 'bar'),
                                    mandate_num = c('first', 'second'),
                                    measure = c('log_ratio', 'count'),
@@ -315,8 +427,10 @@ plot_county_timeseries <- function(state, mandate_type = c('restaurant', 'bar'),
                                    counties_per_page = 30, n_col = 6,
                                    free_y = NULL, free_x = NULL, highlight = NULL,
                                    auto_threshold = counties_per_page,
+                                   other_mandates = NULL,
                                    print_plots = TRUE) {
   mandate_type <- match.arg(mandate_type)
+  if (!is.null(other_mandates)) other_mandates <- unique(match.arg(other_mandates, names(other_mandate_labels), several.ok = TRUE))
   mandate_num  <- match.arg(mandate_num)
   measure      <- match.arg(measure)
   layout       <- match.arg(layout)
@@ -362,7 +476,7 @@ plot_county_timeseries <- function(state, mandate_type = c('restaurant', 'bar'),
 
   if (nrow(dt) == 0) {
     warning('No data to plot for ', state, ' ', mandate_num, ' ', mandate_type)
-    return(invisible(list(plots = list(), data = dt, status = status)))
+    return(invisible(list(plots = list(), data = dt, status = status, other_mandates = NULL)))
   }
 
   # panel order: included counties by onset date, then dropped counties
@@ -384,27 +498,72 @@ plot_county_timeseries <- function(state, mandate_type = c('restaurant', 'bar'),
   n_counties <- uniqueN(dt$location_id)
   onsets_spread <- as.numeric(diff(range(ord$onset_date))) > 21
   if (is.null(free_x)) free_x <- onsets_spread
+
+  # other mandates (school closures, gathering restrictions): bands beneath the series
+  om_periods <- NULL; facet_bands <- NULL; overlay_bands <- NULL
+  facet_note <- ''; overlay_note <- ''
+  if (length(other_mandates) > 0) {
+    windows <- unique(dt[, .(location_id, panel, onset_date)])[
+      , .(location_id, panel, win_start = onset_date - 7 * weeks_pre, win_end = onset_date + 7 * weeks_post - 1)]
+    om_periods <- other_mandate_periods(windows[, .(location_id, win_start, win_end)], other_mandates)
+    om_labels <- unname(other_mandate_labels[other_mandates])
+    offs <- band_offsets(other_mandates)
+    B <- max(offs$bottom)
+    om_summary <- other_mandate_summary(om_periods, nrow(windows), other_mandates)
+
+    # facet: per-county bands, placed relative to each panel's y-range (or the shared range if fixed)
+    obs <- dt[!is.na(get(y_col))]
+    rng <- if (free_y) obs[, .(lo = min(get(y_col)), hi = max(get(y_col))), by = location_id]
+           else data.table(location_id = unique(dt$location_id), lo = min(obs[[y_col]]), hi = max(obs[[y_col]]))
+    rng[, r := fifelse(hi > lo, hi - lo, pmax(abs(hi), 1))]
+    rects <- merge(merge(om_periods, windows[, .(location_id, panel)], by = 'location_id'), rng, by = 'location_id')
+    rects <- merge(rects, offs, by = 'mandate')
+    rects[, `:=`(ymax = lo - r * top, ymin = lo - r * bottom)]
+    facet_bands <- list(rects = rects, labels = om_labels, B = B,
+                        blank = merge(windows, rng, by = 'location_id')[, .(panel, x = win_start, y = lo - r * B)])
+    facet_note <- paste0('\nBands beneath each series: days with the mandate in effect in that county.\n', om_summary)
+
+    # overlay: one band per mandate, opacity = share of plotted counties with it in effect.
+    # Band positions are computed on the plotted (pseudo-log for counts) scale.
+    tf  <- if (y_col == 'v') function(x) asinh(x / 2) / log(10) else identity
+    itf <- if (y_col == 'v') function(z) 2 * sinh(z * log(10)) else identity
+    yv <- tf(obs[[y_col]]); lo <- min(yv); hi <- max(yv); r <- if (hi > lo) hi - lo else 1
+    sh <- merge(other_mandate_share(windows$location_id, c(min(windows$win_start), max(windows$win_end)),
+                                    other_mandates), offs, by = 'mandate')
+    sh[, `:=`(ymax = itf(lo - r * top), ymin = itf(lo - r * bottom))]
+    overlay_bands <- list(rects = sh, labels = om_labels, B = B,
+                          blank = data.table(x = min(windows$win_start), y = itf(lo - r * B)))
+    overlay_note <- paste0('\nBands beneath the series: share of plotted counties with the mandate in effect (opacity).\n',
+                           om_summary)
+  }
+
   plots <- list()
   if (layout == 'overlay' || (layout == 'auto' && n_counties > auto_threshold)) {
     plots[['overlay']] <- overlay_plot(
       dt, status, y_col, y_lab, resolve_highlight(highlight, status), !onsets_spread, title,
       paste0(subtitle, '\nPoints mark each county\'s onset week (t = 0); ticks on the x-axis mark onset dates',
-             if (!onsets_spread) '; black line = median of included counties by week relative to onset.' else '.'),
-      caption)
+             if (!onsets_spread) '; black line = median of included counties by week relative to onset.' else '.',
+             overlay_note),
+      caption, overlay_bands)
   }
   if (layout == 'facet' || layout == 'auto') {
     panels <- levels(droplevels(dt$panel))
     pages <- split(panels, ceiling(seq_along(panels) / counties_per_page))
     for (i in seq_along(pages)) {
       page_title <- if (length(pages) > 1) paste0(title, ' (page ', i, ' of ', length(pages), ')') else title
+      page_bands <- if (!is.null(facet_bands))
+        modifyList(facet_bands, list(rects = facet_bands$rects[panel %in% pages[[i]]],
+                                     blank = facet_bands$blank[panel %in% pages[[i]]]))
       plots[[paste0('facet_', i)]] <- facet_page(
         dt[panel %in% pages[[i]]], events[panel %in% pages[[i]]], ev[panel %in% pages[[i]]], status, y_col, y_lab,
-        free_y, free_x, n_col, page_title, paste0(subtitle, '\nShaded region = weeks from onset onward.'), caption)
+        free_y, free_x, n_col, page_title, paste0(subtitle, '\nShaded region = weeks from onset onward.', facet_note),
+        caption, page_bands)
     }
   }
 
   if (print_plots) for (p in plots) print(p)
-  invisible(list(plots = plots, data = dt[order(status, location_id, time_id)], status = status))
+  invisible(list(plots = plots, data = dt[order(status, location_id, time_id)], status = status,
+                 other_mandates = om_periods))
 }
 
 # Save one PDF per mandate category with every state (or a subset) for a given measure
@@ -446,6 +605,11 @@ if (FALSE) {
   # a large state: overlay with a few counties highlighted, then paginated facets
   tx <- plot_county_timeseries('TX', 'restaurant', 'first', highlight = c('Harris', 'Travis', 'Dallas'))
   tx$status[status != 'included']   # which counties were dropped and why
+
+  # add the timing of school closures and gathering restrictions (best for states with statewide orders)
+  plot_county_timeseries('WA', 'restaurant', 'first', other_mandates = c('school', 'gathering'))
+  ga <- plot_county_timeseries('GA', 'bar', 'second', other_mandates = 'gathering')
+  ga$other_mandates   # periods in effect in each county's window
 
   # confirm the rebuilt series matches the pipeline's observations
   check_against_pipeline(context_info[state_abbrev == 'WA' & mandate_type == 'restaurant' & mandate_num == 'first', context_id])
