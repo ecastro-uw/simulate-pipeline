@@ -119,7 +119,8 @@ baseline_dt[n_days < 35, mean_base := NA_real_]
 baseline_dt[, n_days := NULL]
 
 
-# Other mandates: daily indicators, read from other_mandate_time_series.csv the first time they are needed
+# Other mandates: daily indicators, read from other_mandate_time_series.csv when first requested.
+# The cache records which mandates it holds, and any requested mandate not yet loaded is read and added.
 other_mandate_cols    <- c(school = 'primary_edu', gathering = 'gatherings50i100o',
                            gym = 'gym_pool_leisure_close', bar = 'bar_close')
 other_mandate_labels  <- c(school = 'School closure', gathering = 'Gathering restriction',
@@ -127,17 +128,28 @@ other_mandate_labels  <- c(school = 'School closure', gathering = 'Gathering res
 other_mandate_colours <- c('School closure' = '#009E73', 'Gathering restriction' = '#CC79A7',
                            'Gym closure' = '#E6AB02', 'Bar closure' = '#6A3D9A')
 other_mandate_cache   <- new.env()
-get_other_mandates <- function() {
-  if (is.null(other_mandate_cache$dt)) {
-    dt <- fread(paste0(covar_dir, 'other_mandate_time_series.csv'),
-                select = c('location_id', 'date', unname(other_mandate_cols)))
+get_other_mandates <- function(mandates = names(other_mandate_cols)) {
+  file <- paste0(covar_dir, 'other_mandate_time_series.csv')
+  loaded <- other_mandate_cache$loaded
+  if (is.null(other_mandate_cache$dt) || !is.character(loaded)) loaded <- character()
+  to_load <- setdiff(mandates, loaded)
+  if (length(to_load) > 0) {
+    cols <- unname(other_mandate_cols[to_load])
+    missing_cols <- setdiff(cols, names(fread(file, nrows = 0)))
+    if (length(missing_cols) > 0) {
+      stop('Column(s) ', paste(missing_cols, collapse = ', '), ' not found in ', file)
+    }
+    dt <- fread(file, select = c('location_id', 'date', cols))
+    for (col in cols) set(dt, j = col, value = as.numeric(dt[[col]]))
     dt <- melt(dt, id.vars = c('location_id', 'date'), variable.name = 'col', value.name = 'value')
     dt[, mandate := unname(other_mandate_labels[match(as.character(col), other_mandate_cols)])]
     dt <- dt[!is.na(value), .(location_id, date = as.Date(date), mandate, in_effect = value > 0)]
+    dt <- rbind(if (length(loaded) > 0) other_mandate_cache$dt, dt)
     setkey(dt, location_id, mandate, date)
     other_mandate_cache$dt <- dt
+    other_mandate_cache$loaded <- c(loaded, to_load)
   }
-  other_mandate_cache$dt
+  other_mandate_cache$dt[mandate %in% other_mandate_labels[mandates]]
 }
 
 
@@ -262,7 +274,12 @@ resolve_highlight <- function(highlight, status) {
 # windows: location_id, win_start, win_end. Returns one row per period overlapping the window with the
 # full period (start, end) and its part within the window (xmin, xmax; xmax is the day after the last day).
 other_mandate_periods <- function(windows, mandates) {
-  md <- get_other_mandates()[location_id %in% windows$location_id & mandate %in% other_mandate_labels[mandates]]
+  md <- get_other_mandates(mandates)[location_id %in% windows$location_id]
+  no_data <- setdiff(other_mandate_labels[mandates], md$mandate)
+  if (length(no_data) > 0) {
+    warning('No non-missing ', paste(no_data, collapse = ', '), ' data for the plotted counties in ',
+            'other_mandate_time_series.csv; no band drawn.', call. = FALSE)
+  }
   md[, run := rleid(in_effect), by = .(location_id, mandate)]
   runs <- md[in_effect == TRUE, .(start = min(date), end = max(date)), by = .(location_id, mandate, run)]
   runs <- merge(runs, windows, by = 'location_id')[start <= win_end & end >= win_start]
@@ -273,7 +290,7 @@ other_mandate_periods <- function(windows, mandates) {
 
 # Share of counties with each other mandate in effect on each day, collapsed into runs of equal share
 other_mandate_share <- function(location_ids, date_rng, mandates) {
-  md <- get_other_mandates()[location_id %in% location_ids & mandate %in% other_mandate_labels[mandates] &
+  md <- get_other_mandates(mandates)[location_id %in% location_ids &
                                date >= date_rng[1] & date <= date_rng[2]]
   sh <- md[, .(share = mean(in_effect)), by = .(mandate, date)]
   setorder(sh, mandate, date)
