@@ -28,11 +28,13 @@
 #   * 'auto'    - (default) a single facet page if the state fits on one page; otherwise an
 #                 overlay page followed by the paginated facet pages.
 #
-# Other mandates (optional): other_mandates = c('school', 'gathering') adds the timing of primary
-# school closures (primary_edu) and gathering restrictions (gatherings50i100o), from
-# other_mandate_time_series.csv (the same daily indicators the pipeline uses as covariates). They
-# are drawn as coloured bands beneath the visit series (a day counts as in effect when the
-# indicator is > 0):
+# Other mandates (optional): other_mandates = any of c('school', 'gathering', 'gym', 'bar') adds the
+# timing of primary school closures (primary_edu), gathering restrictions (gatherings50i100o), gym
+# closures (gym_pool_leisure_close) and/or bar closures (bar_close), from
+# other_mandate_time_series.csv (the same daily indicators the pipeline uses as covariates;
+# bar closures are a covariate for the restaurant contexts, so 'bar' is ignored when
+# mandate_type = 'bar'). They are drawn as coloured bands beneath the visit series (a day
+# counts as in effect when the indicator is > 0):
 #   * facet   - one band per mandate per county, covering the days it was in effect in that
 #               county's window.
 #   * overlay - one band per mandate, with opacity = share of plotted counties where it was in
@@ -118,9 +120,12 @@ baseline_dt[, n_days := NULL]
 
 
 # Other mandates: daily indicators, read from other_mandate_time_series.csv the first time they are needed
-other_mandate_cols    <- c(school = 'primary_edu', gathering = 'gatherings50i100o')
-other_mandate_labels  <- c(school = 'School closure', gathering = 'Gathering restriction')
-other_mandate_colours <- c('School closure' = '#009E73', 'Gathering restriction' = '#CC79A7')
+other_mandate_cols    <- c(school = 'primary_edu', gathering = 'gatherings50i100o',
+                           gym = 'gym_pool_leisure_close', bar = 'bar_close')
+other_mandate_labels  <- c(school = 'School closure', gathering = 'Gathering restriction',
+                           gym = 'Gym closure', bar = 'Bar closure')
+other_mandate_colours <- c('School closure' = '#009E73', 'Gathering restriction' = '#CC79A7',
+                           'Gym closure' = '#E6AB02', 'Bar closure' = '#6A3D9A')
 other_mandate_cache   <- new.env()
 get_other_mandates <- function() {
   if (is.null(other_mandate_cache$dt)) {
@@ -413,8 +418,9 @@ overlay_plot <- function(dt, status, y_col, y_lab, highlight_ids, show_median, t
 #                     so each panel shows its own window instead of a squashed shared one)
 #   highlight         location_ids or county names to emphasize in the overlay layout
 #   auto_threshold    'auto' switches to overlay + paginated facets above this many counties
-#   other_mandates    NULL (default) or any of c('school', 'gathering'): also show the timing of
-#                     primary school closures and/or gathering restrictions (see header)
+#   other_mandates    NULL (default) or any of c('school', 'gathering', 'gym', 'bar'): also show the
+#                     timing of primary school closures, gathering restrictions, gym closures and/or
+#                     bar closures (see header). 'bar' is ignored when mandate_type = 'bar'.
 # Returns (invisibly) a list: plots (list of ggplots, one per page), data (weekly series), status
 # (every county in the state with included/dropped/no mandate and reason), and other_mandates
 # (periods each requested other mandate was in effect in each plotted county's window; NULL if none requested).
@@ -430,7 +436,13 @@ plot_county_timeseries <- function(state, mandate_type = c('restaurant', 'bar'),
                                    other_mandates = NULL,
                                    print_plots = TRUE) {
   mandate_type <- match.arg(mandate_type)
-  if (!is.null(other_mandates)) other_mandates <- unique(match.arg(other_mandates, names(other_mandate_labels), several.ok = TRUE))
+  if (!is.null(other_mandates)) {
+    other_mandates <- unique(match.arg(other_mandates, names(other_mandate_labels), several.ok = TRUE))
+    if (mandate_type == 'bar' && 'bar' %in% other_mandates) {
+      message("Ignoring other_mandates = 'bar': bar closure onset is already marked for bar contexts.")
+      other_mandates <- setdiff(other_mandates, 'bar')
+    }
+  }
   mandate_num  <- match.arg(mandate_num)
   measure      <- match.arg(measure)
   layout       <- match.arg(layout)
@@ -499,7 +511,7 @@ plot_county_timeseries <- function(state, mandate_type = c('restaurant', 'bar'),
   onsets_spread <- as.numeric(diff(range(ord$onset_date))) > 21
   if (is.null(free_x)) free_x <- onsets_spread
 
-  # other mandates (school closures, gathering restrictions): bands beneath the series
+  # other mandates (school, gathering, gym, bar): bands beneath the series
   om_periods <- NULL; facet_bands <- NULL; overlay_bands <- NULL
   facet_note <- ''; overlay_note <- ''
   if (length(other_mandates) > 0) {
@@ -606,8 +618,9 @@ if (FALSE) {
   tx <- plot_county_timeseries('TX', 'restaurant', 'first', highlight = c('Harris', 'Travis', 'Dallas'))
   tx$status[status != 'included']   # which counties were dropped and why
 
-  # add the timing of school closures and gathering restrictions (best for states with statewide orders)
+  # add the timing of other mandates (best for states with statewide orders)
   plot_county_timeseries('WA', 'restaurant', 'first', other_mandates = c('school', 'gathering'))
+  plot_county_timeseries('WA', 'restaurant', 'first', other_mandates = c('school', 'gathering', 'gym', 'bar'))
   ga <- plot_county_timeseries('GA', 'bar', 'second', other_mandates = 'gathering')
   ga$other_mandates   # periods in effect in each county's window
 
